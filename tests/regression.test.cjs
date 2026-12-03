@@ -58,6 +58,10 @@ test('all client scripts compile after Apps Script template expansion',()=>{
     for(const match of source.matchAll(/<script>([\s\S]*?)<\/script>/g))new Function(match[1].replace(/<\?[!=]*[\s\S]*?\?>/g,'{}'));
   }
 });
+test('manifest keeps the existing web application type and Google access settings',()=>{
+  const manifest=JSON.parse(fs.readFileSync(path.join(SRC,'appsscript.json'),'utf8'));
+  assert.deepEqual(manifest.webapp,{access:'ANYONE',executeAs:'USER_ACCESSING'});
+});
 
 test('calendar dates reject silent overflow and count the DST boundary correctly',()=>{
   const c=context();assert.throws(()=>c.ctx.parseDate_('2026-02-30','test'));assert.throws(()=>c.ctx.parseDate_('2026-13-01','test'));assert.equal(c.ctx.parseDate_('2028-02-29','test').getDate(),29);assert.equal(c.ctx.normalizeStay_({arrival:'2026-03-28',departure:'2026-03-30'}).nights,2);
