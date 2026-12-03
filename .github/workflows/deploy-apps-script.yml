@@ -2,69 +2,73 @@ name: Deploy Apps Script
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
+    paths: ['src/**', 'tests/**', '.github/workflows/deploy-apps-script.yml']
+  pull_request:
+    paths: ['src/**', 'tests/**', '.github/workflows/deploy-apps-script.yml']
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: reservations-apps-script
+  cancel-in-progress: false
+
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test date boundaries, data preservation, duplicates and access controls
+        run: TZ=Europe/Paris node --test tests/regression.test.cjs
+
   deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     env:
       CLASP_SCRIPT_ID: ${{ secrets.CLASP_SCRIPT_ID }}
       CLASP_CREDENTIALS: ${{ secrets.CLASP_CREDENTIALS }}
-
+      EXISTING_DEPLOYMENT_ID: AKfycbz1X6pjRUH3d5xoOtYN6AE__eYkAC5VFjbmogWcYaiUS6A4tHonv8C32ygqPrJSaWOTkw
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Check deployment secrets
-        id: secrets
-        run: |
-          if [ -z "$CLASP_SCRIPT_ID" ] || [ -z "$CLASP_CREDENTIALS" ]; then
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "Secrets CLASP_SCRIPT_ID or CLASP_CREDENTIALS are missing. Skipping Apps Script deploy."
-          else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Keep admin logo distinct from public bed logo
-        if: steps.secrets.outputs.ready == 'true'
-        run: |
-          python - <<'PY'
-          from pathlib import Path
-          import base64
-
-          p = Path('src/Admin.html')
-          s = p.read_text(encoding='utf-8')
-          old = base64.b64decode('PHN2ZyB2aWV3Qm94PSIwIDAgMTIwIDEyMCI+PHBhdGggZD0iTTIxIDUwIDYwIDIxbDM5IDI5IiBmaWxsPSJub25lIiBzdHJva2U9IiM1YTBkMGQiIHN0cm9rZS13aWR0aD0iNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PHBhdGggZD0iTTI5IDQ4djQzaDYyVjQ4IiBmaWxsPSJub25lIiBzdHJva2U9IiM1YTBkMGQiIHN0cm9rZS13aWR0aD0iNSIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxwYXRoIGQ9Ik0zOCA3NGg0OHYxNkgzOHoiIGZpbGw9IiNmOGYzZTgiIHN0cm9rZT0iIzVhMGQwZCIgc3Ryb2tlLXdpZHRoPSI0Ii8+PHBhdGggZD0iTTM4IDY3djIzTTg2IDY1djI1TTQ0IDY4aDE2YzYgMCA5IDMgOSA2SDQ0eiIgZmlsbD0iI2M3YTc2NiIgc3Ryb2tlPSIjNWEwZDBkIiBzdHJva2Utd2lkdGg9IjQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48cGF0aCBkPSJNMzYgOTZjMTIgNiAzNiA4IDUyIDAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2M3YTc2NiIgc3Ryb2tlLXdpZHRoPSI0IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48L3N2Zz4=').decode('utf-8')
-          new = base64.b64decode('PHN2ZyB2aWV3Qm94PSIwIDAgMTIwIDEyMCIgcm9sZT0iaW1nIiBhcmlhLWxhYmVsPSJBZG1pbmlzdHJhdGlvbiBMYSBDYXllbm5lIGRlIFBhcmlzIj48cGF0aCBkPSJNMjAgNDkgNjAgMjBsNDAgMjkiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzVhMGQwZCIgc3Ryb2tlLXdpZHRoPSI2IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48cGF0aCBkPSJNMjkgNDd2NDZoNjJWNDciIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzVhMGQwZCIgc3Ryb2tlLXdpZHRoPSI1IiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PHBhdGggZD0iTTYwIDQ4YzEyIDggMjAgMTAgMjcgMTF2MTVjMCAxNS0xMCAyNS0yNyAzMi0xNy03LTI3LTE3LTI3LTMyVjU5YzctMSAxNS0zIDI3LTExeiIgZmlsbD0iI2Y4ZjNlOCIgc3Ryb2tlPSIjYzdhNzY2IiBzdHJva2Utd2lkdGg9IjQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48Y2lyY2xlIGN4PSI2MCIgY3k9IjcyIiByPSI4IiBmaWxsPSJub25lIiBzdHJva2U9IiM1YTBkMGQiIHN0cm9rZS13aWR0aD0iNCIvPjxwYXRoIGQ9Ik02MCA4MHYxMSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjNWEwZDBkIiBzdHJva2Utd2lkdGg9IjQiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxwYXRoIGQ9Ik00NyA5OWM4IDQgMTggNiAyNiAwIiBmaWxsPSJub25lIiBzdHJva2U9IiNjN2E3NjYiIHN0cm9rZS13aWR0aD0iNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+PC9zdmc+').decode('utf-8')
-          count = s.count(old)
-          if count != 2:
-            raise SystemExit(f'Expected 2 admin bed logos, found {count}')
-          p.write_text(s.replace(old, new), encoding='utf-8')
-          PY
-
-      - name: Setup Node
-        if: steps.secrets.outputs.ready == 'true'
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: 20
-
-      - name: Install clasp
-        if: steps.secrets.outputs.ready == 'true'
-        run: npm install -g @google/clasp
-
-      - name: Configure clasp
-        if: steps.secrets.outputs.ready == 'true'
+          node-version: '22'
+      - name: Check credentials and exact target
+        shell: bash
         run: |
-          printf '%s' "$CLASP_CREDENTIALS" > ~/.clasprc.json
-          cat > .clasp.json <<JSON
-          {
-            "scriptId": "$CLASP_SCRIPT_ID",
-            "rootDir": "src"
-          }
-          JSON
-
-      - name: Push Apps Script source
-        if: steps.secrets.outputs.ready == 'true'
+          set -euo pipefail
+          test -n "$CLASP_CREDENTIALS" || { echo '::error::CLASP_CREDENTIALS is missing'; exit 1; }
+          test "$CLASP_SCRIPT_ID" = '1O5nQAhD9W9-HmNo07sHcJ0uCwqfW4BdC9UpPBBmiTv4WU5w1aBYVs9nI' || { echo '::error::Unexpected Apps Script project'; exit 1; }
+          node -e "for(const f of ['Code.gs','AdminBackend.gs','AutoRefresh.gs','ManualSidebar.gs','MobileNotifications.gs','VisualPlanning.gs','Index.html','Admin.html','ResidentSidebar.html','appsscript.json']) require('node:fs').accessSync('src/'+f)"
+      - name: Install official clasp
+        run: npm install -g @google/clasp@3.4.1
+      - name: Configure existing credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$CLASP_CREDENTIALS" > "$HOME/.clasprc.json"
+          node -e "require('node:fs').writeFileSync('.clasp.json',JSON.stringify({scriptId:process.env.CLASP_SCRIPT_ID,rootDir:'src'}))"
+      - name: Verify the existing deployment and save the current source version
+        shell: bash
+        run: |
+          set -euo pipefail
+          clasp list-deployments | tee "$RUNNER_TEMP/reservations-deployments.txt"
+          grep -Fq "$EXISTING_DEPLOYMENT_ID" "$RUNNER_TEMP/reservations-deployments.txt"
+          clasp create-version "Backup before GitHub sync ${GITHUB_SHA:0:12}"
+      - name: Push the tested source without modifying it
         run: clasp push --force
+      - name: Update the existing deployment and keep its URL
+        run: clasp update-deployment "$EXISTING_DEPLOYMENT_ID" --description "Reservations repair ${GITHUB_SHA:0:12}"
+      - name: Verify deployment reference
+        run: clasp list-deployments
+      - name: Remove temporary authentication files
+        if: always()
+        shell: bash
+        run: rm -f "$HOME/.clasprc.json" .clasp.json

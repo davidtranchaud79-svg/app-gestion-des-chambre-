@@ -3,19 +3,21 @@
 
 const RESIDENT_INPUT_CONFIG = {
   sheetName: 'Saisie résidents',
-  startRow: 8,
+  startRow: 6,
   cols: 11,
 };
 
-function openResidentSidebar() {
-  const html = HtmlService.createTemplateFromFile('ResidentSidebar')
-    .evaluate()
+function openResidentSidebar_() {
+  const template = HtmlService.createTemplateFromFile('ResidentSidebar');
+  template.sidebarToken = issueAdminSession_().token;
+  const html = template.evaluate()
     .setTitle('Ajout manuel résident');
   SpreadsheetApp.getUi().showSidebar(html);
 }
 
-function getResidentSidebarBootstrap() {
+function getResidentSidebarBootstrap(token) {
   try {
+    assertAdminToken_(token);
     const ss = SpreadsheetApp.openById(CONFIG.spreadsheetId);
     const rooms = getRooms_(ss)
       .filter((room) => norm_(room.status) === norm_('Ouverte'))
@@ -42,7 +44,8 @@ function getResidentSidebarBootstrap() {
   }
 }
 
-function createManualResidentEntry(payload) {
+function createManualResidentEntry(payload,token) {
+  assertAdminToken_(token);
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(10000)) {
     return { ok: false, error: 'Une autre écriture est en cours. Réessaie dans quelques secondes.' };
@@ -56,19 +59,19 @@ function createManualResidentEntry(payload) {
     if (!sheet) throw new Error('Onglet Registre introuvable.');
 
     const room = clean_(payload.room);
-    const occupant = clean_(payload.occupant);
-    const organisme = clean_(payload.organisme);
+    const occupant = boundedText_(payload.occupant,150,'nom');
+    const organisme = boundedText_(payload.organisme,150,'organisme');
     const phone = clean_(payload.phone);
     const arrival = parseDate_(payload.arrival, 'arrivée');
     const departure = parseDate_(payload.departure, 'départ');
     const unit = clean_(payload.unit) || 'Mois';
-    const quantity = Number(payload.quantity || 0);
-    const unitRate = Number(payload.unitRate || 0);
-    const paid = Number(payload.paid || 0);
+    const quantity = finiteAmount_(payload.quantity || 0,'Quantité');
+    const unitRate = finiteAmount_(payload.unitRate || 0,'Tarif');
+    const paid = finiteAmount_(payload.paid || 0,'Encaissement');
     const channel = clean_(payload.channel) || 'Direct';
     const status = clean_(payload.status) || manualDefaultStatus_(arrival, departure);
     const notes = [
-      clean_(payload.notes),
+      boundedText_(payload.notes,2000,'notes'),
       'Ajout manuel sidebar',
     ].filter(Boolean).join(' | ');
 
@@ -84,14 +87,17 @@ function createManualResidentEntry(payload) {
       throw new Error('Chambre inconnue dans l’onglet Chambres : ' + room);
     }
 
-    const conflict = manualFindRoomConflict_(ss, room, arrival, departure);
+    const roomInfo=rooms.find(item=>norm_(item.room)===norm_(room));
+    if(norm_(roomInfo.status)!=='ouverte') throw new Error('Cette chambre est fermée.');
+    if(!['Mois','Nuit','Forfait'].includes(unit)) throw new Error('Unité invalide.');
+    const conflict = isCancelled_(status) ? null : manualFindRoomConflict_(ss, room, arrival, departure);
     if (conflict) {
       throw new Error('Chambre déjà occupée par ' + conflict.occupant + ' du ' + formatFr_(conflict.arrival) + ' au ' + formatFr_(conflict.departure) + ' (' + conflict.id + ').');
     }
 
     const amount = payload.amount === '' || payload.amount == null
       ? quantity * unitRate
-      : Number(payload.amount || 0);
+      : finiteAmount_(payload.amount || 0,'Montant');
 
     const row = buildRegistryRow_({
       id: manualCreateRegistryId_(),
@@ -134,14 +140,14 @@ function createManualResidentEntry(payload) {
   }
 }
 
-function integrateResidentInputRows() {
+function integrateResidentInputRows_() {
   const result = syncResidentInputRows_();
   const ss = SpreadsheetApp.openById(CONFIG.spreadsheetId);
   ss.toast(result.message, 'Gestion chambres', 6);
   return result.message;
 }
 
-function setupSheetSyncTrigger() {
+function setupSheetSyncTrigger_() {
   ScriptApp.getProjectTriggers().forEach((trigger) => {
     if (trigger.getHandlerFunction() === 'handleSheetEditSync') {
       ScriptApp.deleteTrigger(trigger);
@@ -159,13 +165,14 @@ function setupSheetSyncTrigger() {
 function handleSheetEditSync(e) {
   try {
     const range = e && e.range;
-    if (!range) return;
+    if (!range || typeof range.getSheet!=='function') return;
 
     const sheet = range.getSheet();
     const sheetName = sheet.getName();
     const row = range.getRow();
     const col = range.getColumn();
     const ss = sheet.getParent();
+    if(ss.getId()!==CONFIG.spreadsheetId) return;
 
     if (
       sheetName === RESIDENT_INPUT_CONFIG.sheetName &&
@@ -242,6 +249,10 @@ function syncResidentInputRows_(ss) {
         const data = residentDataFromInputRow_(row, roomsByName);
         const existingIndex = findResidentRegistryMatch_(registryValues, data);
         const existing = existingIndex >= 0 ? registryValues[existingIndex] : null;
+        if(!isCancelled_(data.status)) {
+          const conflict=registryValues.some((r,i)=>i!==existingIndex && norm_(r[2])===norm_(data.room) && !isCancelled_(r[14]) && toDate_(r[6]) && toDate_(r[7]) && toDate_(r[6])<data.departure && toDate_(r[7])>data.arrival);
+          if(conflict) throw new Error('chevauchement avec un séjour existant ; aucune écriture effectuée.');
+        }
         const registryRow = buildRegistryRow_({
           id: clean_(existing && existing[0]) || manualCreateRegistryId_(),
           segment: 'Résident',
@@ -255,7 +266,7 @@ function syncResidentInputRows_(ss) {
           quantity: 1,
           unitRate: data.monthRate,
           amount: data.monthRate,
-          paid: data.paid,
+          paid: row[7]==='' || row[7]===null ? Number(existing && existing[12] || 0) : data.paid,
           status: data.status,
           channel: data.channel,
           notes: mergeResidentInputNotes_(data.notes, clean_(existing && existing[18])),
@@ -263,13 +274,15 @@ function syncResidentInputRows_(ss) {
         });
 
         if (existingIndex >= 0) {
+          registryRow[15]=existing[15];registryRow[16]=existing[16];
           registrySheet.getRange(CONFIG.registryStartRow + existingIndex, 1, 1, CONFIG.registryCols).setValues([registryRow]);
           registryValues[existingIndex] = registryRow;
           updated++;
         } else {
+          nextEmptyRow=firstEmptyRow_(registrySheet,CONFIG.registryStartRow,1);
           registrySheet.getRange(nextEmptyRow, 1, 1, CONFIG.registryCols).setValues([registryRow]);
-          registryValues.push(registryRow);
-          nextEmptyRow++;
+          while(registryValues.length<=nextEmptyRow-CONFIG.registryStartRow)registryValues.push(Array(CONFIG.registryCols).fill(''));
+          registryValues[nextEmptyRow-CONFIG.registryStartRow]=registryRow;
           added++;
         }
       } catch (err) {
@@ -323,56 +336,29 @@ function residentDataFromInputRow_(row, roomsByName) {
     phone: clean_(row[3]),
     arrival,
     departure,
-    monthRate: Number(row[6] || roomInfo.monthRate || 0),
-    paid: Number(row[7] || 0),
+    monthRate: finiteAmount_(row[6]==='' || row[6]===null ? roomInfo.monthRate || 0 : row[6],'Loyer'),
+    paid: finiteAmount_(row[7] || 0,'Encaissement'),
     channel: clean_(row[8]) || 'Direct',
     status,
     notes: clean_(row[10]),
   };
 }
 
-function findResidentRegistryMatch_(registryValues, data) {
-  const targetOccupant = norm_(data.occupant);
-  const targetPhone = residentDigits_(data.phone);
-  let sameOccupant = -1;
-
-  for (let i = 0; i < registryValues.length; i++) {
-    const row = registryValues[i];
-    if (norm_(row[1]) !== norm_('Résident')) continue;
-    if (isCancelled_(row[14])) continue;
-    if (norm_(row[3]) !== targetOccupant) continue;
-
-    const rowRoom = clean_(row[2]);
-    const rowArrival = toDate_(row[6]);
-    const rowDeparture = toDate_(row[7]);
-    const rowPhone = residentDigits_(row[5]);
-
-    if (
-      norm_(rowRoom) === norm_(data.room) &&
-      sameDate_(rowArrival, data.arrival) &&
-      sameDate_(rowDeparture, data.departure)
-    ) {
-      return i;
-    }
-
-    if (targetPhone && rowPhone === targetPhone) return i;
-    if (rowArrival && rowDeparture && rowArrival < data.departure && rowDeparture > data.arrival) return i;
-    if (sameOccupant === -1) sameOccupant = i;
-  }
-
-  return sameOccupant;
+function findResidentRegistryMatch_(registryValues,data) {
+  const matches=[];
+  registryValues.forEach((row,index)=>{
+    if(norm_(row[1])===norm_('Résident') && norm_(row[3])===norm_(data.occupant) && norm_(row[2])===norm_(data.room) && sameDate_(toDate_(row[6]),data.arrival)) matches.push(index);
+  });
+  if(matches.length>1)throw new Error('plusieurs séjours correspondants : contrôle manuel nécessaire.');
+  return matches.length?matches[0]:-1;
 }
 
 function residentInputRowIsEmpty_(row) {
   return row.every((cell) => !clean_(cell));
 }
 
-function mergeResidentInputNotes_(inputNotes, existingNotes) {
-  const marker = 'Synchronisé depuis Saisie résidents';
-  return [inputNotes, existingNotes, marker]
-    .filter(Boolean)
-    .filter((value, index, values) => values.indexOf(value) === index)
-    .join(' | ');
+function mergeResidentInputNotes_(inputNotes,existingNotes) {
+  return [inputNotes,existingNotes,'Synchronisé depuis Saisie résidents'].filter(Boolean).join(' | ').split(' | ').filter((v,i,a)=>a.indexOf(v)===i).join(' | ');
 }
 
 function residentDigits_(value) {
@@ -395,9 +381,7 @@ function manualDefaultStatus_(arrival, departure) {
   return today >= arrival && today < departure ? 'En cours' : 'Prévu';
 }
 
-function manualCreateRegistryId_() {
-  return 'MAN-' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyyMMdd-HHmmss');
-}
+function manualCreateRegistryId_() {return 'MAN-'+Utilities.formatDate(new Date(),Session.getScriptTimeZone(),'yyyyMMdd-HHmmss')+'-'+Utilities.getUuid().slice(0,8);}
 
 function manualFindRoomConflict_(ss, room, arrival, departure) {
   const sheet = ss.getSheetByName(CONFIG.sheets.registry);
@@ -428,4 +412,10 @@ function manualFindRoomConflict_(ss, room, arrival, departure) {
   }
 
   return null;
+}
+
+// Compatibility with the previously installed edit trigger. The existing sync trigger owns writes.
+function onEditRouter(e) {
+  if(!e || !e.range || typeof e.range.getSheet!=='function') return;
+  return 'Modification prise en charge par handleSheetEditSync.';
 }

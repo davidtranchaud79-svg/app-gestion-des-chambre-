@@ -24,19 +24,19 @@ const PLANNING_THEME = {
 function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('Gestion chambres')
-    .addItem('Ajout manuel résident', 'openResidentSidebar')
-    .addItem('Intégrer Saisie résidents', 'integrateResidentInputRows')
-    .addItem('Installer synchro automatique', 'setupSheetSyncTrigger')
-    .addItem('Ouvrir toutes les vues à aujourd’hui', 'setTodayDashboardAndCalendar')
-    .addItem('Installer ouverture date du jour', 'setupTodayOpenTrigger')
+    .addItem('Ajout manuel résident', 'openResidentSidebar_')
+    .addItem('Intégrer Saisie résidents', 'integrateResidentInputRows_')
+    .addItem('Installer synchro automatique', 'setupSheetSyncTrigger_')
+    .addItem('Ouvrir toutes les vues à aujourd’hui', 'setTodayDashboardAndCalendar_')
+    .addItem('Installer ouverture date du jour', 'setupTodayOpenTrigger_')
     .addSeparator()
-    .addItem('Actualiser couleurs + planning', 'setupVisualPlanning')
-    .addItem('Reconstruire le plan chambres', 'buildRoomPlanVisual')
-    .addItem('Reconstruire le calendrier', 'buildCalendarVisual')
+    .addItem('Actualiser couleurs + planning', 'setupVisualPlanning_')
+    .addItem('Reconstruire le plan chambres', 'buildRoomPlanVisual_')
+    .addItem('Reconstruire le calendrier', 'buildCalendarVisual_')
     .addSeparator()
-    .addItem('Calendrier : mois précédent', 'planningCalendarPreviousMonth')
-    .addItem('Calendrier : mois actuel', 'planningCalendarCurrentMonth')
-    .addItem('Calendrier : mois suivant', 'planningCalendarNextMonth')
+    .addItem('Calendrier : mois précédent', 'planningCalendarPreviousMonth_')
+    .addItem('Calendrier : mois actuel', 'planningCalendarCurrentMonth_')
+    .addItem('Calendrier : mois suivant', 'planningCalendarNextMonth_')
     .addToUi();
 
   try {
@@ -46,7 +46,7 @@ function onOpen() {
   }
 }
 
-function setupVisualPlanning() {
+function setupVisualPlanning_() {
   const ss = planningOpenSpreadsheet_();
   planningSetTodayReference_(ss);
   if (typeof refreshRegistryOperationalFlags_ === 'function') refreshRegistryOperationalFlags_(ss);
@@ -65,7 +65,7 @@ function refreshVisualPlanning_(ss) {
   buildCalendarVisual_(ss);
 }
 
-function buildRoomPlanVisual() {
+function buildRoomPlanVisual_() {
   const ss = planningOpenSpreadsheet_();
   if (typeof refreshRegistryOperationalFlags_ === 'function') refreshRegistryOperationalFlags_(ss);
   buildRoomPlanVisual_(ss);
@@ -73,7 +73,7 @@ function buildRoomPlanVisual() {
   return 'Plan chambres reconstruit.';
 }
 
-function buildCalendarVisual(requestedDate) {
+function buildCalendarVisual_(requestedDate) {
   const ss = planningOpenSpreadsheet_();
   if (typeof refreshRegistryOperationalFlags_ === 'function') refreshRegistryOperationalFlags_(ss);
   buildCalendarVisual_(ss, requestedDate);
@@ -81,19 +81,19 @@ function buildCalendarVisual(requestedDate) {
   return 'Calendrier reconstruit.';
 }
 
-function planningCalendarPreviousMonth() {
+function planningCalendarPreviousMonth_() {
   planningShiftCalendarMonth_(-1);
 }
 
-function planningCalendarCurrentMonth() {
-  buildCalendarVisual(new Date());
+function planningCalendarCurrentMonth_() {
+  buildCalendarVisual_(new Date());
 }
 
-function planningCalendarNextMonth() {
+function planningCalendarNextMonth_() {
   planningShiftCalendarMonth_(1);
 }
 
-function setTodayDashboardAndCalendar() {
+function setTodayDashboardAndCalendar_() {
   const ss = planningOpenSpreadsheet_();
   planningRefreshTodayView_(ss);
   const dashboard = ss.getSheetByName('Dashboard');
@@ -102,7 +102,7 @@ function setTodayDashboardAndCalendar() {
   return 'Accueil, rapports, dashboard, impayés, plan et calendrier remis à la date du jour.';
 }
 
-function setupTodayOpenTrigger() {
+function setupTodayOpenTrigger_() {
   ScriptApp.getProjectTriggers().forEach(function(trigger) {
     if (trigger.getHandlerFunction() === 'handleTodayOpenSync') {
       ScriptApp.deleteTrigger(trigger);
@@ -122,7 +122,8 @@ function handleTodayOpenSync(e) {
   if (!lock.tryLock(10000)) return;
 
   try {
-    const ss = e && e.source ? e.source : planningOpenSpreadsheet_();
+    if(!e || !e.source || typeof e.source.getId!=='function' || e.source.getId()!==CONFIG.spreadsheetId) return;
+    const ss = e.source;
     planningRefreshTodayView_(ss);
   } catch (err) {
     console.error(err && err.stack ? err.stack : err);
@@ -175,7 +176,7 @@ function planningSetTodayReference_(ss) {
     liveAvailability.getRange('F2').setFormula('=NOW()').setNumberFormat('dd/MM/yyyy HH:mm');
   }
 
-  if (calendar) {
+  if (calendar && !calendar.getRange('B1').getValue()) {
     calendar.getRange('B1')
       .setValue(new Date(today.getFullYear(), today.getMonth(), 1))
       .setNumberFormat('mmmm yyyy');
@@ -188,6 +189,7 @@ function planningConnectSummaryViews_(ss) {
   ss = ss || planningOpenSpreadsheet_();
   planningConnectDashboard_(ss);
   planningConnectAccueil_(ss);
+  repairAccueilLinks_(ss);
 }
 
 function planningConnectDashboard_(ss) {
@@ -209,7 +211,7 @@ function planningConnectDashboard_(ss) {
     H8: '=SUMIFS(Registre!$L$6:$L;Registre!$G$6:$G;">="&DATE(YEAR($B$2);MONTH($B$2);1);Registre!$G$6:$G;"<"&EDATE(DATE(YEAR($B$2);MONTH($B$2);1);1)' + countStatus + ')',
     J8: '=SUMIFS(Registre!$M$6:$M;Registre!$G$6:$G;">="&DATE(YEAR($B$2);MONTH($B$2);1);Registre!$G$6:$G;"<"&EDATE(DATE(YEAR($B$2);MONTH($B$2);1);1)' + countStatus + ')',
     L8: '=SUMIFS(Registre!$N$6:$N;Registre!$G$6:$G;">="&DATE(YEAR($B$2);MONTH($B$2);1);Registre!$G$6:$G;"<"&EDATE(DATE(YEAR($B$2);MONTH($B$2);1);1)' + countStatus + ')',
-    N8: '=COUNTIF(Registre!$V$6:$V;"Chevauchement")',
+    N8: '=COUNTIF(Registre!$Y$6:$Y;"Chevauchement")',
   };
 
   Object.keys(formulas).forEach(function(cell) {
@@ -229,7 +231,7 @@ function planningConnectAccueil_(ss) {
     A5: '="CHAMBRES OCCUPÉES"&CHAR(10)&Dashboard!D5',
     D5: '="CHAMBRES LIBRES"&CHAR(10)&Dashboard!F5',
     G5: '="TAUX D’OCCUPATION"&CHAR(10)&TEXT(Dashboard!B8;"0.0%")',
-    J5: '="IMPAYÉS"&CHAR(10)&COUNTIF(Registre!$X$6:$X;"Impayé")',
+    J5: '="IMPAYÉS"&CHAR(10)&COUNTIFS(Registre!$N$6:$N;">0";Registre!$O$6:$O;"<>Annulé";Registre!$O$6:$O;"<>No-show")',
     A9: '="ARRIVÉES AUJOURD’HUI"&CHAR(10)&Dashboard!H5',
     D9: '="DÉPARTS AUJOURD’HUI"&CHAR(10)&Dashboard!J5',
     G9: '="RÉSIDENTS PRÉSENTS"&CHAR(10)&Dashboard!D8',
@@ -382,7 +384,7 @@ function buildCalendarVisual_(ss, requestedDate) {
   sheet.getRange('B1')
     .setValue(monthStart)
     .setNumberFormat('mmmm yyyy')
-    .setNote('Mets ici une date du mois voulu, puis lance buildCalendarVisual.');
+    .setNote('Mets ici une date du mois voulu, puis lance buildCalendarVisual_.');
   sheet.getRange('C1').setValue('Mois précédent');
   sheet.getRange('D1').setValue('Aujourd’hui');
   sheet.getRange('E1').setValue('Mois suivant');
@@ -418,42 +420,21 @@ function buildCalendarVisual_(ss, requestedDate) {
   const backgrounds = Array.from({ length: rooms.length }, function() { return Array(daysInMonth).fill(PLANNING_THEME.white); });
   const notes = Array.from({ length: rooms.length }, function() { return Array(daysInMonth).fill(''); });
 
-  records.forEach(function(record) {
-    if (!record.room || !record.arrival || !record.departure) return;
-    if (planningIsInactiveStatus_(record.status)) return;
 
-    const resolvedRoom = planningResolveRoom_(record.room, roomIndex);
-    if (!resolvedRoom) return;
-
-    const rowIndex = roomIndex[resolvedRoom];
-    const from = record.arrival < monthStart ? monthStart : record.arrival;
-    const to = record.departure > monthEnd ? monthEnd : record.departure;
-    if (to < from) return;
-
-    for (let day = from.getDate(); day <= to.getDate(); day++) {
-      const date = new Date(year, month, day);
-      const colIndex = day - 1;
-      let label = planningIsPendingStatus_(record.status) ? 'V' : (record.segment === 'Résident' ? 'R' : 'C');
-
-      if (sameDate_(record.arrival, date) && sameDate_(record.departure, date)) label = 'A/D';
-      else if (sameDate_(record.arrival, date)) label = 'A';
-      else if (sameDate_(record.departure, date)) label = 'D';
-
-      if (values[rowIndex][colIndex] && values[rowIndex][colIndex] !== label) {
-        values[rowIndex][colIndex] = '!';
-        backgrounds[rowIndex][colIndex] = PLANNING_THEME.paleRed;
-      } else {
-        values[rowIndex][colIndex] = label;
-        backgrounds[rowIndex][colIndex] = planningCalendarColor_(label, record);
-      }
-
-      notes[rowIndex][colIndex] = [
-        record.occupant,
-        record.segment,
-        record.status,
-        record.id,
-        formatFr_(record.arrival) + ' -> ' + formatFr_(record.departure),
-      ].filter(Boolean).join(' - ');
+  rooms.forEach(function(room,rowIndex) {
+    const roomRecords=records.filter(r=>planningResolveRoom_(r.room,roomIndexMap_(rooms))===room.room && !planningIsInactiveStatus_(r.status));
+    for(let day=1;day<=daysInMonth;day++) {
+      const date=new Date(year,month,day),night=roomRecords.filter(r=>r.arrival<=date && r.departure>date),arrivals=roomRecords.filter(r=>sameDate_(r.arrival,date)),departures=roomRecords.filter(r=>sameDate_(r.departure,date));
+      const all=roomRecords.filter(r=>r.arrival<=date && r.departure>=date);
+      let label='';
+      if(night.length>1 || departures.length>1)label='!';
+      else if(arrivals.length && departures.length)label='A/D';
+      else if(arrivals.length)label='A';
+      else if(departures.length)label='D';
+      else if(night.length)label=planningIsPendingStatus_(night[0].status)?'V':night[0].segment==='Résident'?'R':'C';
+      values[rowIndex][day-1]=label;
+      backgrounds[rowIndex][day-1]=label==='!'?PLANNING_THEME.paleRed:label?planningCalendarColor_(label,night[0]||departures[0]||{}):PLANNING_THEME.white;
+      notes[rowIndex][day-1]=all.map(r=>[r.occupant,r.segment,r.status,r.id,formatFr_(r.arrival)+' → '+formatFr_(r.departure)].join(' - ')).join('\n');
     }
   });
 
@@ -520,12 +501,12 @@ function planningApplyRegistryColors_(ss) {
       .setRanges([full])
       .build(),
     SpreadsheetApp.newConditionalFormatRule()
-      .whenFormulaSatisfied('=$V6="Chevauchement"')
+      .whenFormulaSatisfied('=$Y6="Chevauchement"')
       .setBackground(PLANNING_THEME.paleRed)
       .setRanges([full])
       .build(),
     SpreadsheetApp.newConditionalFormatRule()
-      .whenFormulaSatisfied('=$X6="Impayé"')
+      .whenFormulaSatisfied('=AND($L6>$M6,$O6<>"Annulé",$O6<>"No-show")')
       .setBackground(PLANNING_THEME.paleYellow)
       .setRanges([full])
       .build(),
@@ -638,8 +619,8 @@ function planningGetRegistryRecords_(ss) {
   return sheet.getRange(CONFIG.registryStartRow, 1, lastRow - CONFIG.registryStartRow + 1, CONFIG.registryCols)
     .getValues()
     .map(function(row) {
-      const arrival = toDate_(row[6]);
-      const departure = toDate_(row[7]);
+      const arrival = toDate_(row[15]) || toDate_(row[6]);
+      const departure = toDate_(row[16]) || toDate_(row[7]);
       return {
         id: clean_(row[0]),
         segment: planningNormalizeSegment_(row[1]),
@@ -652,9 +633,9 @@ function planningGetRegistryRecords_(ss) {
         paid: Number(row[12] || 0),
         balance: Number(row[13] || 0),
         status: clean_(row[14]),
-        overlap: clean_(row[21]),
+        overlap: clean_(row[24]),
         movement: clean_(row[22]),
-        financial: clean_(row[23]),
+        financial: financialStatus_(row[12],row[11]),
       };
     })
     .filter(function(record) {
@@ -722,3 +703,11 @@ function planningOpenSpreadsheet_() {
     return SpreadsheetApp.getActiveSpreadsheet();
   }
 }
+
+function repairAccueilLinks_(ss) {
+  const sheet=ss.getSheetByName('Accueil');if(!sheet)return;
+  const labels={A15:['Dashboard','📊  DASHBOARD'],D15:['Plan chambres','🛏  PLAN DES CHAMBRES'],G15:['Calendrier','📅  CALENDRIER'],J15:['Saisie résidents','➕  NOUVELLE SAISIE'],A19:['Registre','📋  REGISTRE'],D19:['Saisie résidents','👥  RÉSIDENTS'],G19:['Impayés','💶  IMPAYÉS'],J19:['Rapports','📈  RAPPORTS']};
+  Object.keys(labels).forEach(cell=>{const target=ss.getSheetByName(labels[cell][0]);if(target)sheet.getRange(cell).setFormula('=HYPERLINK("#gid='+target.getSheetId()+'";"'+labels[cell][1]+'")');});
+}
+
+function roomIndexMap_(rooms) {const index=Object.create(null);rooms.forEach((r,i)=>index[r.room]=i);return index;}

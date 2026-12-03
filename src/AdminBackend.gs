@@ -1,5 +1,5 @@
 // Module administrateur : validation, dashboard et notifications.
-function setupAdminModule() {
+function setupAdminModule_() {
   const ss = SpreadsheetApp.openById(CONFIG.spreadsheetId);
   ensureAdminSheets_(ss);
   refreshRegistryOperationalFlags_(ss);
@@ -20,7 +20,7 @@ function setupAdminModule() {
   };
 }
 
-function testAdminNotification() {
+function testAdminNotification_() {
   const email = getAdminEmail_();
   if (!email) {
     throw new Error('ADMIN_EMAIL absent. Ajoute ADMIN_EMAIL dans Propriétés du script.');
@@ -38,7 +38,7 @@ function testAdminNotification() {
   return 'Email de test envoyé à ' + email;
 }
 
-function installAdminTriggers() {
+function installAdminTriggers_() {
   let removed = 0;
   ScriptApp.getProjectTriggers().forEach((trigger) => {
     if (trigger.getHandlerFunction() === 'adminScanAndNotifyAnomalies') {
@@ -54,7 +54,7 @@ function adminScanAndNotifyAnomalies() {
   return 'Alertes anomalies désactivées.';
 }
 
-function repairMissingPublicReservationsInRegistry() {
+function repairMissingPublicReservationsInRegistry_() {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(10000)) {
     return 'Une autre action est en cours. Réessaie dans quelques secondes.';
@@ -91,16 +91,21 @@ function repairMissingPublicReservationsInRegistry() {
   }
 }
 
-function adminLogin(pin) {
-  assertAdminPin_(pin);
-  const token = Utilities.getUuid();
-  CacheService.getScriptCache().put(adminTokenKey_(token), 'ok', 21600);
-
-  return {
-    ok: true,
-    token,
-    expiresInSeconds: 21600,
-  };
+function adminLogin(pin,clientId) {
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(3000)) throw new Error('Connexion occupée. Réessaie dans quelques secondes.');
+  try {
+    const cache=CacheService.getScriptCache();
+    const minute='admin-login-minute:'+Math.floor(Date.now()/60000),attempts=Number(cache.get(minute)||0);
+    if(attempts>=20) throw new Error('Trop de tentatives de connexion. Réessaie dans une minute.');
+    cache.put(minute,String(attempts+1),90);
+    const client='admin-login-client:'+digestText_(clean_(clientId).slice(0,100)||'unknown');
+    const failed=Number(cache.get(client)||0);
+    if(failed>=5) throw new Error('Trop de tentatives. Réessaie dans quinze minutes.');
+    try {assertAdminPin_(pin);} catch(error) {cache.put(client,String(failed+1),900);throw error;}
+    cache.remove(client);
+    return issueAdminSession_();
+  } finally {lock.releaseLock();}
 }
 
 function getAdminDashboard(token) {
@@ -108,8 +113,7 @@ function getAdminDashboard(token) {
     assertAdminToken_(token);
 
     const ss = SpreadsheetApp.openById(CONFIG.spreadsheetId);
-    ensureAdminSheets_(ss);
-    refreshRegistryOperationalFlags_(ss);
+    assertRegistrySchema_(ss);
 
     const requests = getAdminRequests_(ss);
     const rooms = getAdminRoomDashboard_(ss);
@@ -144,6 +148,7 @@ function getAdminDashboard(token) {
     return {
       ok: false,
       error: err && err.message ? err.message : String(err),
+      code: /Session admin/.test(String(err.message)) ? 'AUTH_REQUIRED' : 'ERROR',
     };
   }
 }
@@ -164,11 +169,15 @@ function adminApproveReservation(token, reference, note) {
     if (!found) throw new Error('Demande introuvable : ' + reference);
 
     const request = found.record;
+    if (adminIsValidatedRequest_(request) && !isCancelled_(request.status)) return {ok:true,alreadyProcessed:true,message:'Réservation déjà validée. Aucun nouvel email envoyé.'};
     if (isCancelled_(request.status)) {
       throw new Error('Cette demande est déjà refusée ou annulée.');
     }
 
+    if (!adminIsPendingRequest_(request)) throw new Error('Cette demande ne peut plus être validée.');
     if (!request.room) throw new Error('Aucune chambre attribuée sur cette demande.');
+    const room=getRooms_(ss).find(item=>norm_(item.room)===norm_(request.room));
+    if(!room || norm_(room.status)!=='ouverte') throw new Error('La chambre attribuée est fermée ou inconnue.');
     if (!request.arrivalDate || !request.departureDate || request.departureDate <= request.arrivalDate) {
       throw new Error('Dates invalides sur la demande.');
     }
@@ -227,7 +236,9 @@ function adminRejectReservation(token, reference, note) {
     if (!found) throw new Error('Demande introuvable : ' + reference);
 
     const request = found.record;
-    const decision = appendDecisionText_('Refusée par admin', note);
+    if(isCancelled_(request.status)) return {ok:true,alreadyProcessed:true,message:'Demande déjà refusée ou annulée. Aucun nouvel email envoyé.'};
+    if(!adminIsPendingRequest_(request)) throw new Error('Une réservation validée doit être annulée dans le registre par la réception.');
+    const decision = appendDecisionText_('Refusée par admin', boundedText_(note,1000,'note')); 
 
     found.sheet.getRange(found.rowNumber, 3).setValue('Refusée');
     found.sheet.getRange(found.rowNumber, 17).setValue(decision);
@@ -270,16 +281,25 @@ function assertAdminPin_(pin) {
 }
 
 function assertAdminToken_(token) {
-  const cleanToken = clean_(token);
-  if (!cleanToken || CacheService.getScriptCache().get(adminTokenKey_(cleanToken)) !== 'ok') {
-    throw new Error('Session admin expirée. Reconnecte-toi avec le PIN.');
-  }
-
-  CacheService.getScriptCache().put(adminTokenKey_(cleanToken), 'ok', 21600);
+  const text=clean_(token);
+  if(!/^[a-f0-9-]{36}$/i.test(text)) throw new Error('Session admin expirée. Reconnecte-toi avec le PIN.');
+  const value=CacheService.getScriptCache().get(adminTokenKey_(text));
+  if(!value) throw new Error('Session admin expirée. Reconnecte-toi avec le PIN.');
+  const session=JSON.parse(value);
+  if(!session.expiresAt || session.expiresAt<=Date.now() || session.pinHash!==digestText_(PropertiesService.getScriptProperties().getProperty('ADMIN_PIN')||'')) throw new Error('Session admin expirée. Reconnecte-toi avec le PIN.');
+}
+function issueAdminSession_() {
+  const token=Utilities.getUuid(),expiresAt=Date.now()+21600000;
+  CacheService.getScriptCache().put(adminTokenKey_(token),JSON.stringify({expiresAt,pinHash:digestText_(PropertiesService.getScriptProperties().getProperty('ADMIN_PIN')||'')}),21600);
+  return {ok:true,token,expiresInSeconds:21600};
+}
+function adminLogout(token) {
+  if(/^[a-f0-9-]{36}$/i.test(clean_(token)))CacheService.getScriptCache().remove(adminTokenKey_(token));
+  return {ok:true};
 }
 
 function adminTokenKey_(token) {
-  return 'admin:' + token;
+  return 'admin:v2:' + digestText_(token);
 }
 
 function ensureAdminSheets_(ss) {
@@ -446,8 +466,8 @@ function getAdminRegistryRows_(ss) {
   return sheet.getRange(CONFIG.registryStartRow, 1, last - CONFIG.registryStartRow + 1, CONFIG.registryCols)
     .getValues()
     .map((row, index) => {
-      const arrival = toDate_(row[6]);
-      const departure = toDate_(row[7]);
+      const arrival = toDate_(row[15]) || toDate_(row[6]);
+      const departure = toDate_(row[16]) || toDate_(row[7]);
       return {
         rowNumber: CONFIG.registryStartRow + index,
         id: clean_(row[0]),
@@ -468,9 +488,9 @@ function getAdminRegistryRows_(ss) {
         checkOut: clean_(row[16]),
         channel: clean_(row[17]),
         notes: clean_(row[18]),
-        anomaly: clean_(row[21]),
+        anomaly: clean_(row[24]),
         movement: clean_(row[22]),
-        financial: clean_(row[23]),
+        financial: financialStatus_(row[12],row[11]),
       };
     })
     .filter((entry) => entry.id || entry.room || entry.occupant);
@@ -774,7 +794,7 @@ function ensureRegistryForRequest_(ss, request, status, note) {
   });
 
   const rowNumber = firstEmptyRow_(sheet, CONFIG.registryStartRow, 1);
-  sheet.getRange(rowNumber, 1, 1, CONFIG.registryCols).setValues([row]);
+  sheet.getRange(rowNumber, 1, 1, CONFIG.registryCols).setValues([safeSheetRow_(row)]);
   return { sheet, rowNumber, id, record: adminRequestFromRegistryRow_(row, rowNumber) };
 }
 
@@ -820,14 +840,14 @@ function adminIsValidatedRequest_(request) {
 
 function appendDecisionText_(decision, note) {
   const parts = [decision + ' le ' + formatDateTimeFr_(new Date())];
-  if (clean_(note)) parts.push('Note : ' + clean_(note));
+  if (clean_(note)) parts.push('Note : ' + boundedText_(note,1000,'note'));
   return parts.join(' - ');
 }
 
 function appendAdminNote_(sheet, rowNumber, colNumber, note) {
   const previous = clean_(sheet.getRange(rowNumber, colNumber).getValue());
   const next = [previous, note].filter(Boolean).join(' | ');
-  sheet.getRange(rowNumber, colNumber).setValue(next);
+  sheet.getRange(rowNumber, colNumber).setValue(safeSheetRow_([next])[0]);
 }
 
 function sendAdminDecisionEmail_(request, decision, note) {
@@ -867,7 +887,7 @@ function sendAdminDecisionEmail_(request, decision, note) {
       '<table style="width:100%;border-collapse:collapse;margin-top:14px">',
       rows,
       '</table>',
-      typeof receiptMessageHtml_ === 'function' ? receiptMessageHtml_() : '',
+      approved && typeof receiptMessageHtml_ === 'function' ? receiptMessageHtml_() : '',
       approved ? accessInstructionsHtml_() : '',
       noteHtml,
       '</div>',
@@ -889,7 +909,7 @@ function sendAdminDecisionEmail_(request, decision, note) {
       'Départ : ' + request.departure,
       'Nombre de nuits : ' + request.nights,
       'Montant prévisionnel : ' + moneyText_(request.amount),
-      typeof receiptMessageText_ === 'function' ? '\n' + receiptMessageText_() : '',
+      approved && typeof receiptMessageText_ === 'function' ? '\n' + receiptMessageText_() : '',
       approved ? '\n' + accessInstructionsText_() : '',
       clean_(note) ? '\nMessage réception : ' + clean_(note) : '',
     ].join('\n');
@@ -1021,14 +1041,14 @@ function ensureAccessProperties_(props) {
   const defaults = typeof ACCESS_DEFAULTS !== 'undefined'
     ? ACCESS_DEFAULTS
     : {
-        mailboxCode: '4570',
-        keyBoxCode: '7045',
+        mailboxCode: '',
+        keyBoxCode: '',
         badgeNotice: 'La clef (badge électronique) de la porte d’entrée est dans la boîte aux lettres à l’entrée de la Cayenne. Placer le badge sur la porte, tirer fort puis pousser immédiatement la porte.',
         receiptMessage: 'Votre réservation est confirmée. Voici les informations utiles pour votre arrivée. En cas de changement ou de retard, merci de prévenir la réception le plus tôt possible.',
       };
 
-  if (!clean_(props.getProperty('MAILBOX_CODE'))) props.setProperty('MAILBOX_CODE', defaults.mailboxCode);
-  if (!clean_(props.getProperty('KEYBOX_CODE'))) props.setProperty('KEYBOX_CODE', defaults.keyBoxCode);
+  if (defaults.mailboxCode && !clean_(props.getProperty('MAILBOX_CODE'))) props.setProperty('MAILBOX_CODE', defaults.mailboxCode);
+  if (defaults.keyBoxCode && !clean_(props.getProperty('KEYBOX_CODE'))) props.setProperty('KEYBOX_CODE', defaults.keyBoxCode);
   if (!clean_(props.getProperty('BADGE_NOTICE'))) props.setProperty('BADGE_NOTICE', defaults.badgeNotice);
   if (!clean_(props.getProperty('RECEIPT_MESSAGE'))) props.setProperty('RECEIPT_MESSAGE', defaults.receiptMessage);
 }

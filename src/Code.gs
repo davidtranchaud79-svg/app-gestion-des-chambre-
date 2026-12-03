@@ -16,8 +16,8 @@ const CONFIG = {
 };
 
 const ACCESS_DEFAULTS = {
-  mailboxCode: '4570',
-  keyBoxCode: '7045',
+  mailboxCode: '',
+  keyBoxCode: '',
   badgeNotice: 'La clef (badge électronique) de la porte d’entrée est dans la boîte aux lettres à l’entrée de la Cayenne. Placer le badge sur la porte, tirer fort puis pousser immédiatement la porte.',
   receiptMessage: 'Votre réservation est confirmée. Voici les informations utiles pour votre arrivée. En cas de changement ou de retard, merci de prévenir la réception le plus tôt possible.',
 };
@@ -37,7 +37,7 @@ function doGet(e) {
 
   return template.evaluate()
     .setTitle(isAdmin ? 'Administration réservations' : 'Gestion chambre')
-    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 
 function checkAvailability(payload) {
@@ -50,7 +50,7 @@ function checkAvailability(payload) {
     const availability = rooms.map((room) => {
       const closed = norm_(room.status) !== norm_('Ouverte');
       const conflicts = registry.filter((entry) => (
-        entry.room === room.room &&
+        norm_(entry.room) === norm_(room.room) &&
         entry.arrival < stay.departure &&
         entry.departure > stay.arrival
       ));
@@ -100,14 +100,16 @@ function createReservation(payload) {
     payload = payload || {};
 
     const stay = normalizeStay_(payload);
-    const name = clean_(payload.occupant);
-    const phone = clean_(payload.phone);
-    const email = clean_(payload.email).toLowerCase();
-    const comment = clean_(payload.comment);
+    const name = boundedText_(payload.occupant, 150, 'nom');
+    const phone = boundedText_(payload.phone, 40, 'téléphone');
+    const email = boundedText_(payload.email, 254, 'email').toLowerCase();
+    const comment = boundedText_(payload.comment, 2000, 'commentaire');
     const requestedRoom = clean_(payload.requestedRoom);
     const genderPreference = clean_(payload.genderPreference);
     const rulesAccepted = payload.rulesAccepted === true || clean_(payload.rulesAccepted) === 'true';
-    const rulesVersion = clean_(payload.rulesVersion) || RULES_VERSION;
+    const rulesVersion = RULES_VERSION;
+    if (stay.arrival < today_()) throw new Error('Une nouvelle demande ne peut pas commencer dans le passé.');
+    if (phone && !/^[+()\d .-]{6,40}$/.test(phone)) throw new Error('Téléphone invalide.');
 
     if (!name) throw new Error('Le nom est obligatoire.');
     if (!phone && !email) throw new Error('Ajoute au moins un téléphone ou un email.');
@@ -120,6 +122,22 @@ function createReservation(payload) {
     }
 
     const ss = SpreadsheetApp.openById(CONFIG.spreadsheetId);
+    assertRegistrySchema_(ss);
+    const fingerprint = reservationFingerprint_(payload);
+    const requestKey = boundedText_(payload.requestKey, 100, 'identifiant de demande');
+    if (requestKey && !/^[a-zA-Z0-9_-]+$/.test(requestKey)) throw new Error('Identifiant de demande invalide.');
+    const cacheKey = requestKey ? 'reservation:v2:' + digestText_(requestKey) : '';
+    const cached = cacheKey && CacheService.getScriptCache().get(cacheKey);
+    if (cached) {
+      const saved = JSON.parse(cached);
+      if (saved.fingerprint !== fingerprint) throw new Error('Nouvelle demande nécessaire : les informations ont changé.');
+      return saved.result;
+    }
+    const previous = getAdminRequests_(ss).find(request =>
+      !isCancelled_(request.status) && norm_(request.occupant) === norm_(name) &&
+      request.email === email && clean_(request.phone) === phone &&
+      sameDate_(request.arrivalDate, stay.arrival) && sameDate_(request.departureDate, stay.departure));
+    if (previous) return {ok:true, duplicate:true, id:previous.id, room:previous.room, nights:previous.nights, amount:previous.amount, status:previous.status, message:'Cette demande est déjà enregistrée. Aucun nouvel envoi effectué.'};
     const availability = checkAvailability(payload);
     if (!availability.ok) return availability;
 
@@ -174,11 +192,7 @@ function createReservation(payload) {
     ];
 
     const requestTargetRow = firstEmptyRow_(requestSheet, CONFIG.requestStartRow, 1);
-    requestSheet.getRange(requestTargetRow, 1, 1, CONFIG.requestCols).setValues([requestRow]);
-
-    refreshRegistryOperationalFlags_(ss);
-    repairRoomStatusFormulas_(ss);
-    if (typeof refreshVisualPlanning_ === 'function') refreshVisualPlanning_(ss);
+    requestSheet.getRange(requestTargetRow, 1, 1, CONFIG.requestCols).setValues([safeSheetRow_(requestRow)]);
     SpreadsheetApp.flush();
 
     const receipt = {
@@ -201,7 +215,7 @@ function createReservation(payload) {
     };
 
     const mailResult = email ? sendReservationReceiptEmail_(email, receipt) : { ok: false, skipped: true };
-    const emailWarning = email && !mailResult.ok ? mailResult.error : '';
+    const emailWarning = email && !mailResult.ok ? 'Le reçu n’a pas pu être envoyé par email. Conserve la référence affichée.' : '';
 
     try {
       notifyAdminNewReservation_(receipt, adminComment, emailWarning);
@@ -209,7 +223,7 @@ function createReservation(payload) {
       logAdminNotification_('ERREUR_NOTIFICATION', 'warning', registryId, notifyErr.message || String(notifyErr));
     }
 
-    return {
+    const result = {
       ok: true,
       id: registryId,
       room: selected.room,
@@ -219,12 +233,14 @@ function createReservation(payload) {
       emailSent: Boolean(email && mailResult.ok),
       emailWarning,
       message: emailWarning
-        ? 'Demande enregistrée et envoyée à l’admin. Reçu affiché, mais email non envoyé : ' + emailWarning
+        ? 'Demande enregistrée. Reçu affiché, mais email non envoyé : ' + emailWarning
         : email
-          ? 'Demande enregistrée et envoyée à l’admin. Reçu envoyé par email.'
-          : 'Demande enregistrée et envoyée à l’admin. Reçu disponible ci-dessous.',
+          ? 'Demande enregistrée. Reçu envoyé par email.'
+          : 'Demande enregistrée. Reçu disponible ci-dessous.',
       receipt,
     };
+    if (cacheKey) CacheService.getScriptCache().put(cacheKey, JSON.stringify({fingerprint, result}), 3600);
+    return result;
   } catch (err) {
     return { ok: false, error: err.message || String(err) };
   } finally {
@@ -232,17 +248,27 @@ function createReservation(payload) {
   }
 }
 
-function testMailAuthorization() {
+function testMailAuthorization_() {
   const quota = MailApp.getRemainingDailyQuota();
   return 'MailApp autorisé. Quota restant aujourd’hui : ' + quota;
 }
 
-function repairReservationSystem() {
-  const ss = SpreadsheetApp.openById(CONFIG.spreadsheetId);
-  refreshRegistryOperationalFlags_(ss);
-  repairRoomStatusFormulas_(ss);
-  if (typeof refreshVisualPlanning_ === 'function') refreshVisualPlanning_(ss);
-  return 'Système réservation recâblé : Registre recalculé et Chambres reliées au Registre complet.';
+function repairReservationSystem_() {
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(10000)) throw new Error('Maintenance déjà en cours.');
+  try {
+    const ss=SpreadsheetApp.openById(CONFIG.spreadsheetId);
+    assertRegistrySchema_(ss);
+    const sheet=ss.getSheetByName(CONFIG.sheets.registry),last=sheet.getLastRow();
+    const before=JSON.stringify(sheet.getRange(6,1,last-5,19).getValues());
+    refreshRegistryOperationalFlags_(ss);
+    repairRoomStatusFormulas_(ss);
+    planningConnectSummaryViews_(ss);
+    refreshVisualPlanning_(ss);
+    SpreadsheetApp.flush();
+    if(before!==JSON.stringify(sheet.getRange(6,1,last-5,19).getValues())) throw new Error('Contrôle de conservation du registre échoué.');
+    return auditReservationSystem_();
+  } finally {lock.releaseLock();}
 }
 
 function sendReservationReceiptEmail_(recipientEmail, receipt) {
@@ -425,90 +451,49 @@ function selectAvailableRoom_(rooms, requestedRoom) {
 
 function buildRegistryRow_(data) {
   const today = today_();
-  const activeToday = !isCancelled_(data.status) && today >= data.arrival && today < data.departure;
-  const balance = Number(data.amount || 0) - Number(data.paid || 0);
-
-  return [
-    data.id,
-    data.segment,
-    data.room,
-    data.occupant,
-    data.organisme || '',
-    data.phone || '',
-    data.arrival,
-    data.departure,
-    data.unit,
-    data.quantity,
-    data.unitRate,
-    data.amount,
-    data.paid,
-    balance,
-    data.status,
-    '',
-    '',
-    data.channel,
-    data.notes || '',
-    activeToday ? 'Oui' : 'Non',
-    exploitationStatus_(today, data.arrival, data.departure, data.status, '', ''),
-    '',
-    movementOfDay_(today, data.arrival, data.departure),
-    financialStatus_(data.paid, data.amount),
-    data.createdAt || new Date(),
-  ];
+  const active = !isCancelled_(data.status) && today >= data.arrival && today < data.departure;
+  return safeSheetRow_([
+    data.id, data.segment, data.room, data.occupant, data.organisme || '', data.phone || '',
+    data.arrival, data.departure, data.unit, data.quantity, data.unitRate, data.amount, data.paid,
+    Number(data.amount || 0) - Number(data.paid || 0), data.status, '', '', data.channel, data.notes || '',
+    data.arrival, data.departure, active ? 'Oui' : 'Non',
+    isCancelled_(data.status) ? '' : movementOfDay_(today, data.arrival, data.departure),
+    exploitationStatus_(today, data.arrival, data.departure, data.status, '', ''), '',
+  ]);
 }
 
 function refreshRegistryOperationalFlags_(ss) {
+  assertRegistrySchema_(ss);
   const sheet = ss.getSheetByName(CONFIG.sheets.registry);
-  if (!sheet) return;
-
   const last = sheet.getLastRow();
   if (last < CONFIG.registryStartRow) return;
-
   const count = last - CONFIG.registryStartRow + 1;
   const data = sheet.getRange(CONFIG.registryStartRow, 1, count, CONFIG.registryCols).getValues();
-  const today = today_();
-  const roomItems = {};
-
-  const output = data.map((row, index) => {
-    const id = clean_(row[0]);
-    const room = clean_(row[2]);
-    const arrival = toDate_(row[6]);
-    const departure = toDate_(row[7]);
-    const status = clean_(row[14]);
-    const checkIn = row[15];
-    const checkOut = row[16];
-
-    if (!id || !room || !arrival || !departure) return ['', '', '', '', ''];
-
-    const active = !isCancelled_(status) && today >= arrival && today < departure;
-    if (!isCancelled_(status)) {
-      if (!roomItems[room]) roomItems[room] = [];
-      roomItems[room].push({ index, arrival, departure });
+  preserveLegacyCreationDates_(sheet, data);
+  const today = today_(), roomItems = Object.create(null);
+  const output = data.map((row,index) => {
+    const room=clean_(row[2]), arrival=toDate_(row[6]), departure=toDate_(row[7]), status=clean_(row[14]);
+    if (!room || !arrival || !departure) return ['', '', '', '', '', ''];
+    const start=toDate_(row[15]) || arrival, end=toDate_(row[16]) || departure;
+    const cancelled=isCancelled_(status);
+    if (!cancelled) {
+      const key=norm_(room);
+      if (!roomItems[key]) roomItems[key]=[];
+      roomItems[key].push({index,arrival:start,departure:end});
     }
-
-    return [
-      active ? 'Oui' : 'Non',
-      exploitationStatus_(today, arrival, departure, status, checkIn, checkOut),
-      '',
-      movementOfDay_(today, arrival, departure),
-      financialStatus_(row[12], row[11]),
-    ];
+    return [start,end,!cancelled && today>=start && today<end ? 'Oui':'Non',
+      cancelled ? '' : movementOfDay_(today,start,end),
+      exploitationStatus_(today,arrival,departure,status,row[15],row[16]),''];
   });
-
-  Object.keys(roomItems).forEach((room) => {
-    const items = roomItems[room].sort((a, b) => a.arrival - b.arrival);
-    for (let i = 0; i < items.length; i++) {
-      for (let j = i + 1; j < items.length; j++) {
-        if (items[j].arrival >= items[i].departure) break;
-        if (items[j].arrival < items[i].departure && items[j].departure > items[i].arrival) {
-          output[items[i].index][2] = 'Chevauchement';
-          output[items[j].index][2] = 'Chevauchement';
-        }
-      }
+  Object.keys(roomItems).forEach(room => {
+    const items=roomItems[room].sort((a,b)=>a.arrival-b.arrival);
+    for(let i=0;i<items.length;i++) for(let j=i+1;j<items.length;j++) {
+      if(items[j].arrival>=items[i].departure) break;
+      if(items[j].departure>items[i].arrival) {output[items[i].index][5]='Chevauchement';output[items[j].index][5]='Chevauchement';}
     }
   });
-
-  sheet.getRange(CONFIG.registryStartRow, 20, count, 5).setValues(output);
+  sheet.getRange(CONFIG.registryStartRow,20,count,6).setValues(output);
+  sheet.getRange(CONFIG.registryStartRow,20,count,2).setNumberFormat('dd/MM/yyyy');
 }
 
 function repairRoomStatusFormulas_(ss) {
@@ -522,10 +507,10 @@ function repairRoomStatusFormulas_(ss) {
     const roomCell = '$A' + row;
     const manualCell = '$H' + row;
     sheet.getRange(row, 9).setFormula(
-      '=IF(' + roomCell + '="";"";IF(COUNTIFS(Registre!$C:$C;' + roomCell + ';Registre!$B:$B;"Résident";Registre!$G:$G;"<="&TODAY();Registre!$H:$H;">"&TODAY();Registre!$O:$O;"<>Annulé";Registre!$O:$O;"<>No-show")>0;"Résident";IF(COUNTIFS(Registre!$C:$C;' + roomCell + ';Registre!$B:$B;"Court séjour";Registre!$G:$G;"<="&TODAY();Registre!$H:$H;">"&TODAY();Registre!$O:$O;"<>Annulé";Registre!$O:$O;"<>No-show")>0;"Court séjour";"")))'
+      '=IF(' + roomCell + '="";"";IF(COUNTIFS(Registre!$C:$C;' + roomCell + ';Registre!$B:$B;"Résident";Registre!$G:$G;"<="&TODAY();Registre!$H:$H;">"&TODAY();Registre!$O:$O;"<>Annulé";Registre!$O:$O;"<>No-show";Registre!$O:$O;"<>Annulée";Registre!$O:$O;"<>Refusé";Registre!$O:$O;"<>Refusée")>0;"Résident";IF(COUNTIFS(Registre!$C:$C;' + roomCell + ';Registre!$B:$B;"Court séjour";Registre!$G:$G;"<="&TODAY();Registre!$H:$H;">"&TODAY();Registre!$O:$O;"<>Annulé";Registre!$O:$O;"<>No-show";Registre!$O:$O;"<>Annulée";Registre!$O:$O;"<>Refusé";Registre!$O:$O;"<>Refusée")>0;"Court séjour";"")))'
     );
     sheet.getRange(row, 10).setFormula(
-      '=IF(' + roomCell + '="";"";IF(' + manualCell + '="Hors service";"Hors service";IF(AND(COUNTIFS(Registre!$C:$C;' + roomCell + ';Registre!$G:$G;TODAY();Registre!$O:$O;"<>Annulé";Registre!$O:$O;"<>No-show")>0;COUNTIFS(Registre!$C:$C;' + roomCell + ';Registre!$H:$H;TODAY();Registre!$O:$O;"<>Annulé";Registre!$O:$O;"<>No-show")>0);"Rotation du jour";IF(COUNTIFS(Registre!$C:$C;' + roomCell + ';Registre!$G:$G;TODAY();Registre!$O:$O;"<>Annulé";Registre!$O:$O;"<>No-show")>0;"Arrivée du jour";IF(COUNTIFS(Registre!$C:$C;' + roomCell + ';Registre!$H:$H;TODAY();Registre!$O:$O;"<>Annulé";Registre!$O:$O;"<>No-show")>0;"Départ du jour";IF(COUNTIFS(Registre!$C:$C;' + roomCell + ';Registre!$G:$G;"<="&TODAY();Registre!$H:$H;">"&TODAY();Registre!$O:$O;"<>Annulé";Registre!$O:$O;"<>No-show")>0;"Occupée";"Libre"))))))'
+      '=IF(' + roomCell + '="";"";IF(' + manualCell + '="Hors service";"Hors service";IF(AND(COUNTIFS(Registre!$C:$C;' + roomCell + ';Registre!$G:$G;TODAY();Registre!$O:$O;"<>Annulé";Registre!$O:$O;"<>No-show";Registre!$O:$O;"<>Annulée";Registre!$O:$O;"<>Refusé";Registre!$O:$O;"<>Refusée")>0;COUNTIFS(Registre!$C:$C;' + roomCell + ';Registre!$H:$H;TODAY();Registre!$O:$O;"<>Annulé";Registre!$O:$O;"<>No-show";Registre!$O:$O;"<>Annulée";Registre!$O:$O;"<>Refusé";Registre!$O:$O;"<>Refusée")>0);"Rotation du jour";IF(COUNTIFS(Registre!$C:$C;' + roomCell + ';Registre!$G:$G;TODAY();Registre!$O:$O;"<>Annulé";Registre!$O:$O;"<>No-show";Registre!$O:$O;"<>Annulée";Registre!$O:$O;"<>Refusé";Registre!$O:$O;"<>Refusée")>0;"Arrivée du jour";IF(COUNTIFS(Registre!$C:$C;' + roomCell + ';Registre!$H:$H;TODAY();Registre!$O:$O;"<>Annulé";Registre!$O:$O;"<>No-show";Registre!$O:$O;"<>Annulée";Registre!$O:$O;"<>Refusé";Registre!$O:$O;"<>Refusée")>0;"Départ du jour";IF(COUNTIFS(Registre!$C:$C;' + roomCell + ';Registre!$G:$G;"<="&TODAY();Registre!$H:$H;">"&TODAY();Registre!$O:$O;"<>Annulé";Registre!$O:$O;"<>No-show";Registre!$O:$O;"<>Annulée";Registre!$O:$O;"<>Refusé";Registre!$O:$O;"<>Refusée")>0;"Occupée";"Libre"))))))'
     );
     sheet.getRange(row, 11).setFormula(
       '=IF(' + roomCell + '="";"";IF(J' + row + '="Libre";"Attribuer";IF(J' + row + '="Arrivée du jour";"Préparer accueil";IF(J' + row + '="Départ du jour";"Contrôler départ";IF(J' + row + '="Rotation du jour";"Nettoyage + accueil";IF(J' + row + '="Hors service";"Maintenance";"Suivi"))))))'
@@ -582,8 +567,8 @@ function getRegistry_(ss) {
     .getValues()
     .map((row) => ({
       room: clean_(row[2]),
-      arrival: toDate_(row[6]),
-      departure: toDate_(row[7]),
+      arrival: toDate_(row[15]) || toDate_(row[6]),
+      departure: toDate_(row[16]) || toDate_(row[7]),
       status: clean_(row[14]),
     }))
     .filter((entry) => entry.room && entry.arrival && entry.departure && !isCancelled_(entry.status));
@@ -605,21 +590,14 @@ function normalizeStay_(payload) {
   return { arrival, departure, nights };
 }
 
-function parseDate_(value, label) {
-  if (!value) throw new Error('Date ' + label + ' obligatoire.');
-
-  if (value instanceof Date && !isNaN(value.getTime())) {
-    return new Date(value.getFullYear(), value.getMonth(), value.getDate());
-  }
-
-  const text = clean_(value);
-  const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (iso) return new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
-
-  const fr = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-  if (fr) return new Date(Number(fr[3]), Number(fr[2]) - 1, Number(fr[1]));
-
-  throw new Error('Date ' + label + ' invalide.');
+function parseDate_(value,label) {
+  if (value instanceof Date && !isNaN(value.getTime())) return new Date(value.getFullYear(),value.getMonth(),value.getDate());
+  const text=clean_(value), iso=text.match(/^(\d{4})-(\d{2})-(\d{2})$/), fr=text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (!iso && !fr) throw new Error('Date '+label+' invalide.');
+  const y=Number(iso?iso[1]:fr[3]),m=Number(iso?iso[2]:fr[2]),d=Number(iso?iso[3]:fr[1]);
+  const date=new Date(y,m-1,d);
+  if(y<1900 || y>2199 || date.getFullYear()!==y || date.getMonth()!==m-1 || date.getDate()!==d) throw new Error('Date '+label+' invalide.');
+  return date;
 }
 
 function toDate_(value) {
@@ -642,22 +620,21 @@ function toDate_(value) {
   }
 }
 
-function firstEmptyRow_(sheet, startRow, col) {
-  const values = sheet.getRange(startRow, col, sheet.getMaxRows() - startRow + 1, 1).getValues();
-
-  for (let i = 0; i < values.length; i++) {
-    if (!clean_(values[i][0])) return startRow + i;
+function firstEmptyRow_(sheet,startRow,col) {
+  // An absent ID is not proof that the rest of a row is empty.
+  const last=sheet.getLastRow(), width=Math.max(col,sheet.getLastColumn());
+  if(last>=startRow) {
+    const values=sheet.getRange(startRow,1,last-startRow+1,width).getValues();
+    const formulas=sheet.getRange(startRow,1,last-startRow+1,width).getFormulas();
+    for(let i=0;i<values.length;i++) if(values[i].every(v=>v==='' || v===null) && formulas[i].every(v=>!v)) return startRow+i;
   }
-
-  const maxRows = sheet.getMaxRows();
-  sheet.insertRowsAfter(maxRows, 50);
-  return maxRows + 1;
+  const next=Math.max(startRow,last+1);
+  if(next>sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(),Math.max(50,next-sheet.getMaxRows()));
+  return next;
 }
 
 function createRegistryId_() {
-  const stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyyMMdd-HHmmss');
-  const rand = Math.floor(Math.random() * 900 + 100);
-  return 'FJT-' + stamp + '-' + rand;
+  return 'FJT-'+Utilities.formatDate(new Date(),Session.getScriptTimeZone(),'yyyyMMdd-HHmmss')+'-'+Utilities.getUuid().slice(0,8);
 }
 
 function exploitationStatus_(today, arrival, departure, status, checkIn, checkOut) {
@@ -749,4 +726,47 @@ function healthCheck_() {
     registryEntries: getRegistry_(ss).length,
     requestsSheet: Boolean(ss.getSheetByName(CONFIG.sheets.requests)),
   };
+}
+
+// Small, private helpers shared by the existing modules.
+function boundedText_(value,max,label) {
+  const text=clean_(value);
+  if(text.length>max || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(text)) throw new Error('Champ '+label+' invalide ou trop long.');
+  return text;
+}
+function safeSheetRow_(row) {return row.map(value=>typeof value==='string' && /^\s*[=+@-]/.test(value) ? "'"+value : value);}
+function finiteAmount_(value,label) {
+  const n=Number(value);
+  if(!Number.isFinite(n) || n<0 || n>10000000) throw new Error(label+' invalide.');
+  return Math.round(n*100)/100;
+}
+function digestText_(value) {return Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,String(value)));}
+function reservationFingerprint_(p) {return digestText_(JSON.stringify([p.arrival,p.departure,clean_(p.occupant),clean_(p.phone),norm_(p.email),clean_(p.comment),p.genderPreference,clean_(p.requestedRoom)]));}
+function assertRegistrySchema_(ss) {
+  const sheet=ss.getSheetByName(CONFIG.sheets.registry);
+  if(!sheet) throw new Error('Onglet Registre introuvable.');
+  const h=sheet.getRange(5,1,1,25).getValues()[0].map(norm_);
+  if(h[0]!=='id' || h[2]!=='chambre' || h[19]!=='debut occupation' || h[20]!=='fin occupation' || h[21]!=='actif aujourd’hui' && h[21]!=="actif aujourd'hui" || h[24]!=='chevauchement') throw new Error('Les colonnes du Registre ont changé. Intervention de la réception nécessaire.');
+}
+function preserveLegacyCreationDates_(sheet,rows) {
+  if(!rows.some(row=>row[24] instanceof Date)) return;
+  const title='Horodatage récupéré (ancien code)';
+  const headers=sheet.getRange(5,1,1,sheet.getLastColumn()).getValues()[0];
+  let col=headers.indexOf(title)+1;
+  if(!col) {col=sheet.getLastColumn()+1;if(col>sheet.getMaxColumns())sheet.insertColumnsAfter(sheet.getMaxColumns(),1);sheet.getRange(5,col).setValue(title);}
+  const previous=sheet.getRange(6,col,rows.length,1).getValues();
+  rows.forEach((row,i)=>{if(row[24] instanceof Date && !previous[i][0])previous[i][0]=row[24];});
+  sheet.getRange(6,col,rows.length,1).setValues(previous).setNumberFormat('dd/MM/yyyy HH:mm');
+}
+function assertTrustedTimer_(event,handler) {
+  if(!event || event.authMode!==ScriptApp.AuthMode.FULL || !event.triggerUid || !ScriptApp.getProjectTriggers().some(t=>String(t.getUniqueId())===String(event.triggerUid) && t.getHandlerFunction()===handler)) throw new Error('Action réservée au déclencheur installé.');
+}
+function auditReservationSystem_() {
+  const ss=SpreadsheetApp.openById(CONFIG.spreadsheetId);assertRegistrySchema_(ss);
+  const props=PropertiesService.getScriptProperties(),registry=getAdminRegistryRows_(ss),requests=getAdminRequests_(ss);
+  const result={ok:true,spreadsheet:ss.getName(),rooms:getRooms_(ss).length,registryEntries:registry.length,requests:requests.length,
+    pending:requests.filter(adminIsPendingRequest_).length,validatedMissing:requests.filter(r=>adminIsValidatedRequest_(r)&&!registry.some(e=>norm_(e.id)===norm_(r.registryId))).length,
+    adminPinConfigured:Boolean(props.getProperty('ADMIN_PIN')),adminEmailConfigured:Boolean(getAdminEmail_()),oneSignalConfigured:mobileGetOneSignalSettings_().ok,
+    registryBusinessDataPreserved:true,version:'repair-2026-12-03'};
+  console.log(JSON.stringify(result));return result;
 }

@@ -9,7 +9,7 @@
 // ONESIGNAL_EXTERNAL_USER_IDS = external user ids séparés par des virgules
 // ONESIGNAL_INCLUDED_SEGMENTS = segment OneSignal, par défaut "Subscribed Users"
 
-function setupMobileNotifications() {
+function setupMobileNotifications_() {
   const settings = mobileGetOneSignalSettings_();
   if (!settings.ok) {
     throw new Error(settings.error);
@@ -24,7 +24,7 @@ function setupMobileNotifications() {
   const lastRow = sheet ? Math.max(1, sheet.getLastRow()) : 1;
   PropertiesService.getScriptProperties().setProperty('MOBILE_LAST_NOTIFICATION_ROW', String(lastRow));
 
-  installMobileNotificationTrigger();
+  installMobileNotificationTrigger_();
 
   const test = mobileSendOneSignal_('Test notification portable', [
     'Notification OneSignal opérationnelle.',
@@ -38,7 +38,7 @@ function setupMobileNotifications() {
   return 'Notifications téléphone OneSignal activées. Scan automatique toutes les minutes.';
 }
 
-function installMobileNotificationTrigger() {
+function installMobileNotificationTrigger_() {
   ScriptApp.getProjectTriggers().forEach((trigger) => {
     if (trigger.getHandlerFunction() === 'mobileScanAndNotify') {
       ScriptApp.deleteTrigger(trigger);
@@ -53,7 +53,7 @@ function installMobileNotificationTrigger() {
   return 'Déclencheur installé : notifications téléphone toutes les minutes.';
 }
 
-function testMobileNotification() {
+function testMobileNotification_() {
   const result = mobileSendOneSignal_('Test notification portable', [
     'Notification OneSignal opérationnelle.',
     mobileGetAdminUrl_() ? 'Admin : ' + mobileGetAdminUrl_() : '',
@@ -66,7 +66,9 @@ function testMobileNotification() {
   return 'Notification portable OneSignal envoyée.';
 }
 
-function mobileScanAndNotify() {
+function mobileScanAndNotify(e) {
+  assertTrustedTimer_(e,'mobileScanAndNotify');
+  if(!mobileGetOneSignalSettings_().ok) return 'Notifications mobiles non configurées : ONESIGNAL_APP_ID ou clé absent. Aucun envoi.';
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(10000)) {
     return 'Scan mobile déjà en cours.';
@@ -99,7 +101,7 @@ function mobileScanAndNotify() {
     }
 
     const startRow = Math.max(2, lastDone + 1);
-    const values = sheet.getRange(startRow, 1, lastRow - startRow + 1, 6).getValues();
+    const values = sheet.getRange(startRow, 1, Math.min(1000,lastRow-startRow+1), 6).getValues();
     let sent = 0;
 
     values.forEach((row, index) => {
@@ -147,17 +149,7 @@ function mobileBuildNotification_(item) {
 }
 
 function mobileNotificationLines_(item) {
-  const lines = [
-    item.date ? 'Date : ' + mobileFormatDateTime_(item.date) : '',
-    item.level ? 'Niveau : ' + item.level : '',
-    item.reference ? 'Référence : ' + item.reference : '',
-    item.message ? 'Message : ' + mobileLimitText_(item.message, 900) : '',
-  ];
-
-  const adminUrl = mobileGetAdminUrl_();
-  if (adminUrl) lines.push('Admin : ' + adminUrl);
-
-  return lines.filter(Boolean);
+  return ['Une demande de réservation attend la réception.',item.reference?'Référence : '+item.reference:'',mobileGetAdminUrl_()?'Admin : '+mobileGetAdminUrl_():''].filter(Boolean);
 }
 
 function mobileSendOneSignal_(title, lines) {
@@ -262,14 +254,12 @@ function mobileGetAdminUrl_() {
   }
 }
 
-function mobileLog_(level, message) {
-  try {
-    if (typeof logAdminNotification_ === 'function') {
-      logAdminNotification_('MOBILE_NOTIFICATION', level, '', message);
-    }
-  } catch (e) {
-    // Évite qu'une erreur de journalisation bloque la réservation.
-  }
+function mobileLog_(level,message) {
+  // One failure previously generated a fresh failure row every minute indefinitely.
+  const key='mobile-log:'+digestText_(level+'|'+message),cache=CacheService.getScriptCache();
+  if(cache.get(key)) return;
+  cache.put(key,'1',3600);
+  if(typeof logAdminNotification_==='function')logAdminNotification_('MOBILE_NOTIFICATION',level,'',level==='warning'?'Notification mobile indisponible. Vérifier la configuration.':'Notification mobile traitée.');
 }
 
 function mobileSplitList_(value) {

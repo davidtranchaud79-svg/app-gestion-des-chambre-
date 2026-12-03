@@ -1,45 +1,46 @@
-# Gestion des chambres
+# Gestion des chambres — Cayenne de Paris
 
-Micro-application de reservation reliee au Google Sheet de gestion des chambres.
+Application existante Google Apps Script, reliée au classeur d'origine. Le dossier `docs/` contient les raccourcis publics ; `src/` contient exactement le code envoyé à Google.
 
-## Role de l'application
+## Réparation du 3 décembre 2026
 
-- Afficher les chambres disponibles en temps reel.
-- Lire les disponibilites depuis les onglets `Chambres` et `Registre`.
-- Enregistrer les demandes publiques dans `Reservations_Public`.
-- Garder une validation manuelle par la reception.
-- Eviter les doubles demandes simultanees avec `LockService`.
+- Colonnes du registre réalignées sur les en-têtes existants : T début d'occupation, U fin d'occupation, V actif aujourd'hui, W mouvement, X exploitation, Y chevauchement.
+- Les dates de création que l'ancien code avait écrites en Y sont conservées dans une colonne d'archive avant le recalcul des indicateurs.
+- Les données de réservation A:S, les demandes publiques et les journaux existants sont conservés.
+- Saisie des résidents dès la ligne 6, sans remplacer un ancien séjour sur le seul critère du nom. Les dates réelles d'entrée/sortie et les encaissements sont préservés.
+- Ajout du fichier manquant `ResidentSidebar.html` au module existant.
+- Contrôles de dates et de montants, protection contre les formules injectées, prévention des demandes et validations répétées.
+- Session administrateur limitée à six heures, révoquée côté serveur à la déconnexion ; limitation des tentatives de PIN.
+- Fonctions de maintenance privées, handlers conservés pour les déclencheurs déjà installés. Les anciens handlers manquants `dailyMaintenance` et `onEditRouter` sont pris en charge.
+- Affichage mobile via le viewport Apps Script, stockage navigateur tolérant les restrictions de Safari, annulation des boîtes de décision respectée.
+- Les notifications mobiles sans configuration ne créent plus une erreur par minute dans le journal. Aucune ancienne ligne n'est supprimée.
 
-## Structure
+## Synchronisation GitHub → Apps Script
 
-| Fichier | Role |
-| --- | --- |
-| `src/Code.gs` | Backend Apps Script |
-| `src/Index.html` | Interface publique |
-| `src/appsscript.json` | Configuration Apps Script |
-| `.github/workflows/deploy-apps-script.yml` | Deploiement GitHub Actions avec clasp |
+Un changement sur `main` dans `src/`, `tests/` ou le workflow déclenche :
 
-## Installation rapide
+1. Les tests de non-régression, sans connexion à un vrai classeur et sans envoi d'email.
+2. Le contrôle de l'ID exact du projet et de la présence des dix fichiers nécessaires.
+3. La création d'une version immuable du code actuellement présent chez Google.
+4. L'envoi des sources testées sans transformation de logos ou de code.
+5. La mise à jour du déploiement existant, avec conservation de son URL.
 
-1. Ouvrir le Google Sheet.
-2. Aller dans `Extensions > Apps Script`.
-3. Coller `src/Code.gs` dans `Code.gs`.
-4. Creer un fichier HTML nomme `Index`.
-5. Coller `src/Index.html` dedans.
-6. Deployer comme application web.
+Secrets déjà utilisés par le workflow : `CLASP_SCRIPT_ID` et `CLASP_CREDENTIALS`. Les autorisations Google du compte de déploiement et l'activation de l'API Apps Script doivent rester valides. Une erreur de configuration fait échouer le workflow explicitement.
 
-Parametres de deploiement conseilles :
+Les codes d'accès physiques, le PIN, l'email de réception et les clés OneSignal sont lus dans les propriétés du script ; aucune valeur secrète ne doit être ajoutée au dépôt. Les valeurs d'accès précédemment publiées restent dans l'historique Git : leur rotation doit être effectuée par le responsable des accès.
 
-- Executer en tant que : `Moi`
-- Acces : `Toute personne avec le lien`
+## Vérification dans le projet existant
 
-## GitHub Actions
+- Exécuter `auditReservationSystem_` dans l'éditeur pour un diagnostic sans envoi de messages.
+- Exécuter `repairReservationSystem_` pour recalculer les colonnes dérivées et les vues. Cette opération vérifie la conservation des valeurs A:S.
+- Rouvrir le classeur pour retrouver le menu « Gestion chambres » et le panneau de saisie des résidents.
+- Les déclencheurs installés par un autre compte restent attachés à leur propriétaire ; ne pas créer de doublons sous un autre compte.
+- Les tests locaux : `TZ=Europe/Paris node --test tests/regression.test.cjs`.
 
-Pour deployer automatiquement avec GitHub Actions, ajouter ces secrets :
+## Limites d'accès à conserver à l'esprit
 
-| Secret | Contenu |
-| --- | --- |
-| `CLASP_SCRIPT_ID` | ID du projet Apps Script |
-| `CLASP_CREDENTIALS` | Contenu du fichier `~/.clasprc.json` apres `clasp login` |
+Le propriétaire a demandé de conserver le partage général actuel du classeur. La protection de l'interface administrateur ne restreint donc pas l'accès direct au Sheet par son lien.
 
-Ne jamais committer `.clasprc.json` ni `.clasp.json` reel avec les identifiants.
+Les liens existants conservent leur mode d'exécution Google : un déploiement exécuté en tant que visiteur peut demander une connexion et une autorisation Google. Le workflow conserve les paramètres d'accès existants.
+
+OneSignal utilise l'App ID de la page `docs/notifications/`. Si `ONESIGNAL_APP_ID` est absent des propriétés du script, les envois restent inactifs ; la clé REST seule ne suffit pas. Ne pas activer un envoi de rattrapage sans vérifier les destinataires et l'ancienneté des demandes.

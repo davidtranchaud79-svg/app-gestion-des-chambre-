@@ -1,13 +1,13 @@
 // Actualisation automatique du Sheet.
-// À lancer une fois : setupAutoRefresh
+// À lancer une fois : setupAutoRefresh_
 
-function setupAutoRefresh() {
-  installAutoRefreshTrigger();
-  autoRefreshSheet();
+function setupAutoRefresh_() {
+  installAutoRefreshTrigger_();
+  autoRefreshSheet_();
   return 'Actualisation automatique installée : toutes les vues sont remises à jour toutes les 5 minutes.';
 }
 
-function installAutoRefreshTrigger() {
+function installAutoRefreshTrigger_() {
   ScriptApp.getProjectTriggers().forEach((trigger) => {
     if (trigger.getHandlerFunction() === 'autoRefreshSheet') {
       ScriptApp.deleteTrigger(trigger);
@@ -22,7 +22,7 @@ function installAutoRefreshTrigger() {
   return 'Déclencheur installé : autoRefreshSheet toutes les 5 minutes.';
 }
 
-function removeAutoRefreshTrigger() {
+function removeAutoRefreshTrigger_() {
   let removed = 0;
   ScriptApp.getProjectTriggers().forEach((trigger) => {
     if (trigger.getHandlerFunction() === 'autoRefreshSheet') {
@@ -33,7 +33,17 @@ function removeAutoRefreshTrigger() {
   return removed + ' déclencheur(s) autoRefreshSheet supprimé(s).';
 }
 
-function autoRefreshSheet() {
+function autoRefreshSheet(e) {
+  assertTrustedTimer_(e,'autoRefreshSheet');
+  return autoRefreshSheet_();
+}
+
+function dailyMaintenance(e) {
+  assertTrustedTimer_(e,'dailyMaintenance');
+  return autoRefreshSheet_();
+}
+
+function autoRefreshSheet_() {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(10000)) {
     return 'Actualisation déjà en cours.';
