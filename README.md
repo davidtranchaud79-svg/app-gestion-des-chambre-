@@ -31,8 +31,7 @@ Les codes d'accès physiques, le PIN, l'email de réception et les clés OneSign
 
 ## Vérification dans le projet existant
 
-- Exécuter `auditReservationSystem_` dans l'éditeur pour un diagnostic sans envoi de messages.
-- Exécuter `repairReservationSystem_` pour recalculer les colonnes dérivées et les vues. Cette opération vérifie la conservation des valeurs A:S.
+- Depuis le classeur : menu « Gestion chambres » > « Actualiser couleurs + planning » pour recalculer les colonnes dérivées et les vues.
 - Rouvrir le classeur pour retrouver le menu « Gestion chambres » et le panneau de saisie des résidents.
 - Les déclencheurs installés par un autre compte restent attachés à leur propriétaire ; ne pas créer de doublons sous un autre compte.
 - Les tests locaux : `TZ=Europe/Paris node --test tests/regression.test.cjs`.
@@ -41,6 +40,6 @@ Les codes d'accès physiques, le PIN, l'email de réception et les clés OneSign
 
 Le propriétaire a demandé de conserver le partage général actuel du classeur. La protection de l'interface administrateur ne restreint donc pas l'accès direct au Sheet par son lien.
 
-Les liens existants conservent leur mode d'exécution Google : un déploiement exécuté en tant que visiteur peut demander une connexion et une autorisation Google. Le workflow conserve les paramètres d'accès existants.
+Les liens existants conservent leur mode d'exécution Google : un déploiement exécuté en tant que visiteur peut demander une connexion et une autorisation Google. Le manifeste déclare explicitement `webapp.access=ANYONE` et `webapp.executeAs=USER_ACCESSING`, conformément au déploiement d'origine. Le workflow conserve ces paramètres d'accès.
 
 OneSignal utilise l'App ID de la page `docs/notifications/`. Si `ONESIGNAL_APP_ID` est absent des propriétés du script, les envois restent inactifs ; la clé REST seule ne suffit pas. Ne pas activer un envoi de rattrapage sans vérifier les destinataires et l'ancienneté des demandes.
