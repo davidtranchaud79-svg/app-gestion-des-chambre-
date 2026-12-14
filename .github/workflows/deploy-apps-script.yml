@@ -68,6 +68,25 @@ jobs:
         run: clasp update-deployment "$EXISTING_DEPLOYMENT_ID" --description "Reservations repair ${GITHUB_SHA:0:12}"
       - name: Verify deployment reference
         run: clasp list-deployments
+      - name: Verify the public booking form without Google sign-in
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          const id=process.env.EXISTING_DEPLOYMENT_ID;
+          const url='https://script.google.com/macros/s/'+id+'/exec';
+          const response=await fetch(url,{redirect:'follow',signal:AbortSignal.timeout(30000)});
+          const html=await response.text();
+          const final=new URL(response.url);
+          const login=final.hostname==='accounts.google.com'||
+            /accounts\.google\.com\/.*signin/i.test(html.slice(0,2000));
+          const form=response.ok&&!login&&html.includes('Réservation des chambres')&&html.includes('checkButton');
+          console.log('Réservation publique : HTTP '+response.status+
+            ', hôte final '+final.hostname+', formulaire HTML '+(form?'présent':'non confirmé')+'.');
+          if(!form){
+            console.error('::error::Accès invité non validé : la page doit afficher le formulaire des chambres sans connexion Google.');
+            process.exitCode=1;
+          }
+          JS
       - name: Remove temporary authentication files
         if: always()
         shell: bash
