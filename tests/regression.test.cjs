@@ -58,9 +58,19 @@ test('all client scripts compile after Apps Script template expansion',()=>{
     for(const match of source.matchAll(/<script>([\s\S]*?)<\/script>/g))new Function(match[1].replace(/<\?[!=]*[\s\S]*?\?>/g,'{}'));
   }
 });
-test('manifest keeps the existing web application type and Google access settings',()=>{
+test('l’accès public aux chambres ne demande aucun compte Google et l’administrateur reste protégé',()=>{
   const manifest=JSON.parse(fs.readFileSync(path.join(SRC,'appsscript.json'),'utf8'));
-  assert.deepEqual(manifest.webapp,{access:'ANYONE',executeAs:'USER_ACCESSING'});
+  assert.deepEqual(manifest.webapp,{access:'ANYONE_ANONYMOUS',executeAs:'USER_DEPLOYING'});
+  const c=context();
+  assert.throws(()=>c.ctx.assertAdminToken_(''),/Session admin expirée/);
+  assert.throws(()=>c.ctx.createManualResidentEntry({occupant:'Tentative'},''),/Session admin expirée/);
+  assert.throws(()=>c.ctx.adminApproveReservation('','inconnu',''),/Session admin expirée/);
+  assert.throws(()=>c.ctx.adminRejectReservation('','inconnu',''),/Session admin expirée/);
+  const admin=c.ctx.getAdminDashboard('');
+  assert.equal(admin.ok,false);
+  const publicCode=fs.readFileSync(path.join(SRC,'Code.gs'),'utf8');
+  assert.match(publicCode,/const isAdmin = view === 'admin'/);
+  assert.match(publicCode,/isAdmin \? 'Admin' : 'Index'/);
 });
 
 test('calendar dates reject silent overflow and count the DST boundary correctly',()=>{
