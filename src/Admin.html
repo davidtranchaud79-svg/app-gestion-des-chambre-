@@ -44,7 +44,21 @@
   storageSet('localStorage','gestionAdminClient',clientId);
   const el={loginPanel:document.getElementById('loginPanel'),dashboardPanel:document.getElementById('dashboardPanel'),pin:document.getElementById('pin'),loginButton:document.getElementById('loginButton'),loginMessage:document.getElementById('loginMessage'),dashboardMessage:document.getElementById('dashboardMessage'),generatedAt:document.getElementById('generatedAt'),statPending:document.getElementById('statPending'),statFree:document.getElementById('statFree'),statOccupied:document.getElementById('statOccupied'),pendingBox:document.getElementById('pendingBox'),roomPlanBox:document.getElementById('roomPlanBox'),roomsBox:document.getElementById('roomsBox'),historyBox:document.getElementById('historyBox'),refreshButton:document.getElementById('refreshButton'),logoutButton:document.getElementById('logoutButton'),notifyButton:document.getElementById('notifyButton')};
   window.addEventListener('load',init);
-  function init(){el.loginButton.addEventListener('click',login);el.refreshButton.addEventListener('click',loadDashboard);el.logoutButton.addEventListener('click',logout);el.notifyButton.addEventListener('click',requestNotifications);el.pin.addEventListener('keydown',event=>{if(event.key==='Enter')login()});if(adminToken){showDashboard();loadDashboard()}}
+  function init(){el.loginButton.addEventListener('click',login);el.refreshButton.addEventListener('click',loadDashboard);el.logoutButton.addEventListener('click',logout);el.notifyButton.addEventListener('click',requestNotifications);el.pin.addEventListener('keydown',event=>{if(event.key==='Enter')login()});if(google.script.url&&google.script.url.getLocation)google.script.url.getLocation(ouvertureBureau);else if(adminToken){showDashboard();loadDashboard()}}
+  function ouvertureBureau(location){
+    const hash=String(location&&location.hash||'').replace(/^#/,'');
+    if(!hash.startsWith('bureau=')){if(adminToken){showDashboard();loadDashboard()}return;}
+    adminToken='';storageSet('sessionStorage','gestionAdminToken','');
+    if(google.script.history&&google.script.history.replace)google.script.history.replace(null,{view:'admin'},'');
+    const refuse=()=>{setLoginBusy(false);showLoginMessage('warn','Accès expiré ou retiré. Rouvrez les réservations depuis le Bureau.');};
+    if(!/^bureau=[a-f0-9]{64}$/.test(hash)){refuse();return;}
+    setLoginBusy(true);showLoginMessage('warn','Vérification de vos droits Bureau…');
+    google.script.run.withFailureHandler(refuse).withSuccessHandler(result=>{
+      if(!result||!result.ok||!result.token){refuse();return;}
+      setLoginBusy(false);adminToken=result.token;storageSet('sessionStorage','gestionAdminToken',adminToken);
+      el.pin.value='';showDashboard();loadDashboard();
+    }).adminLoginBureau(hash.slice(7));
+  }
   function login(){const pin=el.pin.value.trim();if(!pin){showLoginMessage('warn','Saisis le PIN administrateur.');return}setLoginBusy(true);showLoginMessage('warn','Connexion...');google.script.run.withSuccessHandler(result=>{setLoginBusy(false);if(!result||!result.ok){showLoginMessage('bad','Connexion refusée.');return}adminToken=result.token;storageSet('sessionStorage','gestionAdminToken',adminToken);el.pin.value='';showDashboard();loadDashboard()}).withFailureHandler(err=>{setLoginBusy(false);showLoginMessage('bad',messageFromError(err))}).adminLogin(pin,clientId)}
   function showDashboard(){el.loginPanel.classList.add('hidden');el.dashboardPanel.classList.remove('hidden');if(!refreshTimer)refreshTimer=setInterval(loadDashboard,60000)}
   function logout(){const previous=adminToken;adminToken='';storageSet('sessionStorage','gestionAdminToken','');if(refreshTimer)clearInterval(refreshTimer);refreshTimer=null;dashboardLoading=false;decisionBusy=false;el.dashboardPanel.classList.add('hidden');el.loginPanel.classList.remove('hidden');['pendingBox','roomPlanBox','roomsBox','historyBox'].forEach(key=>el[key].textContent='');el.pin.value='';el.pin.focus();if(previous&&window.google&&google.script)google.script.run.withFailureHandler(()=>{}).adminLogout(previous)}

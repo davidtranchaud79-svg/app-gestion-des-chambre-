@@ -116,3 +116,30 @@ test('timer handlers reject forged requests and missing OneSignal setup does not
 test('calendar rotation is not a conflict, while equal occupied labels still flag a real overlap',()=>{
   const c=context();c.run('planningGetRooms_=()=>[{room:"A",type:"Single"}];');c.ctx.fixture=[{room:'A',arrival:new Date(2026,11,1),departure:new Date(2026,11,5),status:'Prévu',segment:'Court séjour'},{room:'A',arrival:new Date(2026,11,5),departure:new Date(2026,11,10),status:'Prévu',segment:'Court séjour'}];c.run('planningGetRegistryRecords_=()=>fixture;');c.ctx.buildCalendarVisual_(c.ss,new Date(2026,11,1));assert.equal(c.sheets.get('Calendrier').rows[3][6],'A/D');c.ctx.fixture[1].arrival=new Date(2026,11,2);c.ctx.buildCalendarVisual_(c.ss,new Date(2026,11,1));assert.equal(c.sheets.get('Calendrier').rows[3][5],'!');
 });
+
+function bureauExemple(){
+  const c=context(),ticket='a'.repeat(64),hash=c.ctx.reservationEmpreinte_,profil=hash('membre de test');
+  const ligne=[profil,'exemple@example.test',JSON.stringify({reservations:true}),new Date().toISOString()];
+  const passage=[hash(ticket),'reservations',profil,Date.now()+85000,hash(JSON.stringify(ligne))];
+  const droits=c.add('ACCES_APPLICATIONS',[['Identifiant membre (empreinte)','Compte Google','Autorisations des applications','Enregistré le (UTC)'],ligne]);
+  const journal=c.add('PASSAGES_BUREAU',[['Empreinte du passage','Application','Profil','Expiration (ms)','Version des droits'],passage]);
+  droits.getSheetId=()=>724318922;journal.getSheetId=()=>1648287352;
+  c.ctx.reservationRegistreBureau_=()=>c.ss;
+  return {...c,ticket,ligne,passage,droits,journal};
+}
+test('Bureau · un seul passage puis relecture du profil à chaque action',()=>{
+  const c=bureauExemple(),auth=c.ctx.adminLoginBureau(c.ticket);
+  assert.equal(auth.ok,true);
+  assert.equal(c.ctx.adminLoginBureau(c.ticket).ok,false);
+  assert.doesNotThrow(()=>c.ctx.assertAdminToken_(auth.token));
+  c.ligne[2]=JSON.stringify({reservations:false});
+  assert.throws(()=>c.ctx.assertAdminToken_(auth.token),/expirée/);
+  assert.equal(c.cache.has(c.ctx.adminTokenKey_(auth.token)),false);
+  assert.doesNotThrow(()=>c.ctx.assertAdminToken_(c.ctx.adminLogin('test-only-pin','test-browser').token));
+});
+test('Bureau · profil inconnu, mauvais module, accès retiré, expiration et doublon refusés',()=>{
+  for(const changer of [c=>c.passage[1]='autre',c=>c.passage[2]='inconnu',c=>c.passage[3]=Date.now()-1,c=>c.journal.rows.push(c.passage),c=>c.droits.rows.push(c.ligne),c=>{c.ligne[2]='{"reservations":false}';c.passage[4]=c.ctx.reservationEmpreinte_(JSON.stringify(c.ligne));}]){
+    const c=bureauExemple();changer(c);assert.equal(c.ctx.adminLoginBureau(c.ticket).ok,false);
+  }
+  const c=context();assert.equal(c.ctx.adminLoginBureau('b'.repeat(64)).ok,false);
+});

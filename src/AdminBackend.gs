@@ -286,6 +286,12 @@ function assertAdminToken_(token) {
   const value=CacheService.getScriptCache().get(adminTokenKey_(text));
   if(!value) throw new Error('Session admin expirée. Reconnecte-toi avec le PIN.');
   const session=JSON.parse(value);
+  if(session.bureau===true){
+    if(!session.expiresAt || session.expiresAt<=Date.now())throw Error('Session admin expirée. Rouvrez les réservations depuis le Bureau.');
+    try{reservationAutorisationBureau_(reservationRegistreBureau_(),session.profil,session.version);}
+    catch(e){CacheService.getScriptCache().remove(adminTokenKey_(text));throw Error('Session admin expirée. Vérifiez vos droits dans le Bureau.');}
+    return;
+  }
   if(!session.expiresAt || session.expiresAt<=Date.now() || session.pinHash!==digestText_(PropertiesService.getScriptProperties().getProperty('ADMIN_PIN')||'')) throw new Error('Session admin expirée. Reconnecte-toi avec le PIN.');
 }
 function issueAdminSession_() {
@@ -1066,4 +1072,52 @@ function getAdminUrl_() {
 function formatMaybeDateTime_(value) {
   if (value instanceof Date && !isNaN(value.getTime())) return formatDateTimeFr_(value);
   return clean_(value);
+}
+
+
+// Les passages nominatifs sont distincts du PIN historique et du formulaire public.
+function reservationEmpreinte_(valeur){
+  return Array.from(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,String(valeur)))
+    .map(b=>('0'+((b+256)%256).toString(16)).slice(-2)).join('');
+}
+function reservationRegistreBureau_(){
+  const lien=SpreadsheetApp.openById('1_atXm_AKfq2864aCabWhcyFerbix0xFPh2VUUC_pPs4').getSheetByName('INTEGRATIONS_CAYENNE');
+  const ligne=lien.getRange(2,1,1,2).getValues()[0];
+  if(ligne[0]!=='REGISTRE_PRIVE'||reservationEmpreinte_(ligne[1])!=='15f5246978c9e07e1a6c0ec5e6483cfb0f7878ce087bcdce56ce289d1d51f026')throw Error('Registre invalide.');
+  return SpreadsheetApp.openById(ligne[1]);
+}
+function reservationLignesBureau_(registre,nom,id,titres){
+  const feuille=registre.getSheetByName(nom);
+  if(!feuille || feuille.getSheetId()!==id)throw Error('Registre invalide.');
+  const lignes=feuille.getRange(1,1,Math.max(1,feuille.getLastRow()),titres.split('|').length).getValues();
+  if(lignes.shift().join('|')!==titres)throw Error('Colonnes non reconnues.');
+  return lignes;
+}
+function reservationAutorisationBureau_(registre,profil,version){
+  const droits=reservationLignesBureau_(registre,'ACCES_APPLICATIONS',724318922,'Identifiant membre (empreinte)|Compte Google|Autorisations des applications|Enregistré le (UTC)').filter(r=>r[0]===profil);
+  if(!profil||droits.length!==1||!droits[0][1]||reservationEmpreinte_(JSON.stringify(droits[0]))!==version||JSON.parse(droits[0][2]).reservations!==true)throw Error('Accès retiré.');
+}
+function adminLoginBureau(ticket){
+  const refus={ok:false};
+  if(typeof ticket!=='string'||!/^[a-f0-9]{64}$/.test(ticket))return refus;
+  try{
+    const registre=reservationRegistreBureau_(),hash=reservationEmpreinte_(ticket);
+    const passages=reservationLignesBureau_(registre,'PASSAGES_BUREAU',1648287352,'Empreinte du passage|Application|Profil|Expiration (ms)|Version des droits').filter(r=>r[0]===hash);
+    if(passages.length!==1||passages[0][1]!=='reservations')return refus;
+    const [, ,profil,expiration,version]=passages[0];
+    if(!Number.isFinite(expiration)||expiration<=Date.now()||expiration>Date.now()+90000)return refus;
+    reservationAutorisationBureau_(registre,profil,version);
+    const verrou=LockService.getScriptLock();
+    if(!verrou.tryLock(5000))return refus;
+    try{
+      const props=PropertiesService.getScriptProperties(),nom='reservations.passages.v1';
+      const utilises=JSON.parse(props.getProperty(nom)||'[]').filter(p=>p[1]>Date.now());
+      if(expiration<=Date.now()||utilises.some(p=>p[0]===hash)||utilises.length>=90)return refus;
+      utilises.push([hash,expiration]);
+      props.setProperty(nom,JSON.stringify(utilises));
+      const token=Utilities.getUuid(),expiresAt=Date.now()+21600000;
+      CacheService.getScriptCache().put(adminTokenKey_(token),JSON.stringify({bureau:true,profil,version,expiresAt}),21600);
+      return {ok:true,token,expiresInSeconds:21600};
+    }finally{verrou.releaseLock();}
+  }catch(e){return refus;}
 }
